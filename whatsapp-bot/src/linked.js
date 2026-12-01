@@ -267,6 +267,7 @@ function messageText(m) {
   return String(inner.conversation || (inner.extendedTextMessage && inner.extendedTextMessage.text) || (inner.imageMessage && inner.imageMessage.caption) || "").trim();
 }
 
+let rechazos405 = 0;
 async function connect() {
   if (sock || connecting) return;
   connecting = true;
@@ -274,12 +275,18 @@ async function connect() {
     const B = await import("@whiskeysockets/baileys");
     Baileys = B;
     const makeWASocket = B.default;
-    const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion } = B;
+    const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, fetchLatestWaWebVersion } = B;
     const QRCode = require("qrcode");
     fs.mkdirSync(DIR, { recursive: true });
     const { state, saveCreds } = await useMultiFileAuthState(DIR);
-    let version;
-    try { version = (await fetchLatestBaileysVersion()).version; } catch (e) { /* la que trae la libreria */ }
+    // Version de WhatsApp Web: si es vieja, WhatsApp rechaza la conexion con el error 405. Se usa la
+    // mas nueva entre la de web.whatsapp.com (la actual), la del repositorio de la libreria y la que
+    // trae instalada.
+    const candidatas = [];
+    try { const r = fetchLatestWaWebVersion ? await fetchLatestWaWebVersion({ timeout: 10000 }) : null; if (r && r.isLatest) candidatas.push(r.version); } catch (e) { /* sigue */ }
+    try { const r = await fetchLatestBaileysVersion({ timeout: 10000 }); if (r && r.version) candidatas.push(r.version); } catch (e) { /* sigue */ }
+    let version = candidatas.sort((a, b) => (b[0] - a[0]) || (b[1] - a[1]) || (b[2] - a[2]))[0];
+    info.waVersion = version ? version.join(".") : "";
     const logger = (await import("pino")).default({ level: "silent" });
     info.status = "conectando";
     // Se pide el historial completo al vincular (archivo de 90 dias y comprobar alias de 30 dias).
@@ -294,6 +301,7 @@ async function connect() {
         info.status = "esperando_qr";
       }
       if (u.connection === "open") {
+        rechazos405 = 0;
         info.status = "conectado";
         info.qr = "";
         info.me = digits(sock.user && sock.user.id);
@@ -317,7 +325,18 @@ async function connect() {
         } else if (fs.existsSync(ENABLED_FILE)) {
           info.status = "reconectando";
           info.lastError = String(code || (u.lastDisconnect && u.lastDisconnect.error && u.lastDisconnect.error.message) || "");
-          setTimeout(() => connect().catch(() => {}), 5000);
+          // 405: WhatsApp rechaza la conexion (version vieja o sesion trabada). Se reintenta con mas
+          // pausa y la version mas nueva; si sigue igual 4 veces, se empieza de cero con un QR nuevo.
+          if (code === 405) {
+            rechazos405 += 1;
+            if (rechazos405 >= 4) {
+              console.warn("WhatsApp vinculado: 405 repetido, se borra la sesion para vincular de nuevo con QR.");
+              fs.rmSync(DIR, { recursive: true, force: true });
+              rechazos405 = 0;
+              info.lastError = "405: hay que escanear el QR de nuevo";
+            }
+          } else rechazos405 = 0;
+          setTimeout(() => connect().catch(() => {}), code === 405 ? 20000 : 5000);
         } else info.status = "apagado";
       }
     });
@@ -420,7 +439,7 @@ async function stop() {
 }
 
 function status() {
-  return { status: info.status, qr: info.status === "esperando_qr" ? info.qr : "", me: info.me, connectedAt: info.connectedAt, lastError: info.lastError, receiveOnly: receiveOnly() };
+  return { status: info.status, qr: info.status === "esperando_qr" ? info.qr : "", me: info.me, connectedAt: info.connectedAt, lastError: info.lastError, waVersion: info.waVersion || "", receiveOnly: receiveOnly() };
 }
 
 function isConnected() {
