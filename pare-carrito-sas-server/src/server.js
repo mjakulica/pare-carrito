@@ -5187,23 +5187,30 @@ async function sendLinkedNotice(phone, text) {
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Aviso de feriado: junta los telefonos de clientes activos y los manda por el bot (plantilla).
-app.post("/clients/holiday-broadcast", authenticate, requireRole("manager", "admin"), async (req, res) => {
+// Fecha del feriado para el mensaje: "martes 08/12".
+function holidayDateText(iso) {
+  const m = String(iso || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return String(iso || "");
+  const dias = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
+  return dias[new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])).getUTCDay()] + " " + m[3] + "/" + m[2];
+}
+// Manda el aviso de feriado a los clientes. Devuelve [httpStatus, respuesta]. Lo usan el boton
+// "Avisar a clientes" y los avisos automaticos (al aprobar y 2 dias habiles antes).
+async function sendHolidayBroadcast(date, name) {
   const botUrl = process.env.BOT_BROADCAST_URL || "";
   const botKey = process.env.BROADCAST_KEY || "";
-  if (!botUrl) return res.status(503).json({ error: "Aviso por WhatsApp no configurado (BOT_BROADCAST_URL)." });
+  if (!botUrl) return [503, { error: "Aviso por WhatsApp no configurado (BOT_BROADCAST_URL)." }];
   const stored = await loadStateData();
-  if (!stored) return res.status(404).json({ error: "Sin datos." });
+  if (!stored) return [404, { error: "Sin datos." }];
   const d = stored.data || {};
   const settings = d.appSettings || {};
-  if (whatsappOff(settings)) return res.json({ ok: true, skipped: process.env.WHATSAPP_DISABLED ? "Los WhatsApp automáticos están apagados en el servidor (WHATSAPP_DISABLED)." : "Los WhatsApp automáticos están desactivados: Configuración → tildá \"Enviar WhatsApp automáticos\"." });
+  if (whatsappOff(settings)) return [200, { ok: true, skipped: process.env.WHATSAPP_DISABLED ? "Los WhatsApp automáticos están apagados en el servidor (WHATSAPP_DISABLED)." : "Los WhatsApp automáticos están desactivados: Configuración → tildá \"Enviar WhatsApp automáticos\"." }];
   const porVinculado = await linkedNoticeReady(settings, "feriado");
   const templateName = settings.holidayTemplateName || "";
-  if (!templateName && !porVinculado) return res.status(400).json({ error: "Configura el nombre de la plantilla de Meta en Configuracion (o vinculá el WhatsApp por QR)." });
+  if (!templateName && !porVinculado) return [400, { error: "Configura el nombre de la plantilla de Meta en Configuracion (o vinculá el WhatsApp por QR)." }];
   const lang = settings.holidayTemplateLang || "es";
-  const date = String((req.body || {}).date || "");
-  const name = String((req.body || {}).name || "");
   let msg = settings.holidayMessage || "Te recordamos que el {fecha} ({feriado}) no hay reparto por feriado.";
-  msg = msg.replace(/{fecha}/g, date).replace(/{feriado}/g, name);
+  msg = msg.replace(/{fecha}/g, holidayDateText(date)).replace(/{feriado}/g, String(name || ""));
   const numbers = [];
   (d.clients || []).filter((c) => c.isActive !== false).forEach((c) => {
     [c.phone].concat(Array.isArray(c.phones) ? c.phones : []).forEach((ph) => {
@@ -5212,7 +5219,7 @@ app.post("/clients/holiday-broadcast", authenticate, requireRole("manager", "adm
     });
   });
   const unique = Array.from(new Set(numbers));
-  if (!unique.length) return res.json({ ok: true, sent: 0, failed: 0, total: 0, skipped: "Ningún cliente activo tiene teléfono cargado." });
+  if (!unique.length) return [200, { ok: true, sent: 0, failed: 0, total: 0, skipped: "Ningún cliente activo tiene teléfono cargado." }];
   if (porVinculado) {
     // Por el WhatsApp comun: solo a los clientes que escribieron en los ultimos 60 dias (no a toda la
     // agenda) y de a uno, con pausas largas, para no parecer un envio masivo.
@@ -5220,7 +5227,6 @@ app.post("/clients/holiday-broadcast", authenticate, requireRole("manager", "adm
     const activos = new Set(rows.map((r) => r.t));
     const vistos = new Set();
     const destino = unique.filter((n) => { const t = n.slice(-8); if (!activos.has(t) || vistos.has(t)) return false; vistos.add(t); return true; });
-    res.json({ ok: true, via: "linked", total: destino.length, omitidos: unique.length - destino.length });
     (async () => {
       let ok = 0;
       for (let i = 0; i < destino.length; i += 1) {
@@ -5229,7 +5235,7 @@ app.post("/clients/holiday-broadcast", authenticate, requireRole("manager", "adm
       }
       console.log("Aviso de feriado por WhatsApp vinculado: " + ok + " de " + destino.length + ".");
     })().catch((e) => console.error("Aviso de feriado:", e.message));
-    return;
+    return [200, { ok: true, via: "linked", total: destino.length, omitidos: unique.length - destino.length }];
   }
   try {
     const r = await fetch(botUrl, {
@@ -5238,11 +5244,66 @@ app.post("/clients/holiday-broadcast", authenticate, requireRole("manager", "adm
       body: JSON.stringify({ numbers: unique, templateName, lang, params: [msg] })
     });
     const payload = await r.json().catch(() => ({}));
-    if (!r.ok) return res.status(502).json({ error: payload.error || "El bot no pudo enviar." });
-    res.json({ ok: true, sent: payload.sent || 0, failed: payload.failed || 0, total: unique.length });
+    if (!r.ok) return [502, { error: payload.error || "El bot no pudo enviar." }];
+    return [200, { ok: true, sent: payload.sent || 0, failed: payload.failed || 0, total: unique.length }];
   } catch (error) {
-    res.status(502).json({ error: "No se pudo contactar al bot: " + error.message });
+    return [502, { error: "No se pudo contactar al bot: " + error.message }];
   }
+}
+app.post("/clients/holiday-broadcast", authenticate, requireRole("manager", "admin"), async (req, res) => {
+  const [st, j] = await sendHolidayBroadcast(String((req.body || {}).date || ""), String((req.body || {}).name || ""));
+  if (j.ok && !j.skipped && (req.body || {}).holidayId) await pool.query("INSERT INTO holiday_notices (holiday_id, kind, result) VALUES ($1, 'manual-' || extract(epoch from now())::bigint, $2)", [String(req.body.holidayId), JSON.stringify(j)]).catch(() => {});
+  res.status(st).json(j);
+});
+
+// ---------- Avisos automaticos de feriado ----------
+// Dos avisos por feriado aprobado: (1) al aprobarlo y (2) 2 dias habiles antes (los domingos no
+// cuentan) a las 17 hs de Salta. Si se aprobo despues de la hora del recordatorio, va uno solo.
+// Lo que se mando queda en holiday_notices (no en el estado, que lo pisan los equipos).
+const HOLIDAY_AUTO_DESDE = "2026-12-02T15:00:00Z"; // los aprobados antes de esta version no reciben el "al aprobar"
+function holidayReminderAt(iso) {
+  const m = String(iso || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  let t = Date.UTC(+m[1], +m[2] - 1, +m[3]);
+  let habiles = 0;
+  while (habiles < 2) { t -= 86400000; if (new Date(t).getUTCDay() !== 0) habiles += 1; }
+  return new Date(t + 20 * 3600000); // 17:00 Salta = 20:00 UTC
+}
+async function holidayAutoCheck() {
+  const stored = await loadStateData();
+  const data = (stored && stored.data) || {};
+  const hoy = new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 10);
+  // Solo de 8 a 21 (si se aprueba de noche, el aviso sale a la mañana siguiente).
+  const horaSalta = new Date(Date.now() - 3 * 3600000).getUTCHours();
+  if (horaSalta < 8 || horaSalta >= 21) return;
+  const feriados = (Array.isArray(data.holidays) ? data.holidays : []).filter((h) => h && h.id && h.status === "aprobado" && String(h.date || "") > hoy);
+  if (!feriados.length) return;
+  const { rows } = await pool.query("SELECT holiday_id, kind, sent_at FROM holiday_notices WHERE holiday_id = ANY($1)", [feriados.map((h) => String(h.id))]);
+  const enviado = (id, kind) => rows.find((r) => r.holiday_id === String(id) && r.kind === kind);
+  for (const h of feriados) {
+    const tomar = async (kind) => (await pool.query("INSERT INTO holiday_notices (holiday_id, kind) VALUES ($1,$2) ON CONFLICT DO NOTHING RETURNING holiday_id", [String(h.id), kind])).rows.length > 0;
+    const mandar = async (kind) => {
+      if (!(await tomar(kind))) return;
+      const [, j] = await sendHolidayBroadcast(h.date, h.name);
+      await pool.query("UPDATE holiday_notices SET result = $3 WHERE holiday_id = $1 AND kind = $2", [String(h.id), kind, JSON.stringify(j)]).catch(() => {});
+      console.log("Aviso de feriado " + h.date + " (" + kind + "):", JSON.stringify(j));
+    };
+    const aprobadoEn = h.approvedAt ? new Date(h.approvedAt) : null;
+    if (aprobadoEn && aprobadoEn.toISOString() >= HOLIDAY_AUTO_DESDE && !enviado(h.id, "aprobado")) { await mandar("aprobado"); continue; }
+    const rec = holidayReminderAt(h.date);
+    if (!rec || Date.now() < rec.getTime() || enviado(h.id, "recordatorio")) continue;
+    const ap = enviado(h.id, "aprobado");
+    if (ap && new Date(ap.sent_at).getTime() >= rec.getTime()) { await tomar("recordatorio"); continue; } // se aprobo tarde: ya se aviso
+    await mandar("recordatorio");
+  }
+}
+function initHolidayAuto() {
+  setInterval(() => { holidayAutoCheck().catch((e) => console.warn("Avisos de feriado:", e.message)); }, 5 * 60 * 1000);
+  setTimeout(() => { holidayAutoCheck().catch(() => {}); }, 90000);
+}
+app.get("/holidays/notices", authenticate, requireRole("manager", "admin"), async (req, res) => {
+  const { rows } = await pool.query("SELECT holiday_id, kind, sent_at, result FROM holiday_notices ORDER BY sent_at");
+  res.json({ ok: true, items: rows });
 });
 
 // Aviso al cliente cuando se agrega/quita un producto de su pedido (plantilla editable en Configuracion).
@@ -5695,6 +5756,7 @@ if (require.main === module) {
       initDunningScheduler();
       initControlEmailScheduler();
       initLinkedWatch();
+      initHolidayAuto();
       migratePasswordsOutOfState().finally(() => repairAccountingOnStartup()).finally(() => rebuildMirrorOnStartup());
       return app.listen(PORT, () => console.log("Pare Carrito SAS API escuchando en puerto " + PORT));
     })

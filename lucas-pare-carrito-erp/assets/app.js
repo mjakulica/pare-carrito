@@ -9,7 +9,7 @@
   // Precios, ni por el motor automatico, ni por relaciones, importaciones o precio de mercado. El
   // servidor lo vuelve a controlar en cada cambio de precio.
   const MIN_MARGIN_PCT = 8;
-  const APP_VERSION = "v156";
+  const APP_VERSION = "v157";
   const WHATSAPP_LINK = "https://wa.me/5493874566725";
   const WHATSAPP_REGISTER_LINK = "https://api.whatsapp.com/send?phone=5493874566725&text=*Hola!*%20%F0%9F%91%8B%20Me%20interesa%20trabajar%20con%20ustedes%2C%20acabo%20de%20registrarme%20en%20su%20p%C3%A1gina.";
   const WHATSAPP_SVG = `<svg viewBox="0 0 32 32" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M16 .8C7.6.8.8 7.6.8 16c0 2.7.7 5.3 2 7.6L.8 31.2l7.8-2c2.2 1.2 4.7 1.9 7.4 1.9 8.4 0 15.2-6.8 15.2-15.1S24.4.8 16 .8zm0 27.5c-2.4 0-4.7-.6-6.7-1.8l-.5-.3-4.6 1.2 1.2-4.5-.3-.5c-1.3-2-2-4.4-2-6.9C3.1 8.9 8.9 3.1 16 3.1S28.9 8.9 28.9 16 23.1 28.3 16 28.3zm7.1-9.2c-.4-.2-2.3-1.1-2.7-1.3-.4-.1-.6-.2-.9.2-.3.4-1 1.3-1.2 1.5-.2.2-.4.3-.8.1-.4-.2-1.6-.6-3.1-1.9-1.1-1-1.9-2.3-2.1-2.6-.2-.4 0-.6.2-.8.2-.2.4-.4.6-.7.2-.2.3-.4.4-.7.1-.3.1-.5 0-.7-.1-.2-.9-2.1-1.2-2.9-.3-.8-.6-.7-.9-.7h-.8c-.3 0-.7.1-1 .5-.4.4-1.4 1.3-1.4 3.2s1.4 3.7 1.6 4c.2.3 2.8 4.3 6.8 6 .9.4 1.7.7 2.3.9 1 .3 1.8.3 2.5.2.8-.1 2.3-.9 2.7-1.9.3-.9.3-1.7.2-1.9-.1-.1-.3-.2-.7-.4z"/></svg>`;
@@ -21881,7 +21881,29 @@
   function canApproveHolidays() {
     return currentUser.role === "admin" || currentUser.role === "manager";
   }
+  // Avisos automaticos a los clientes: al aprobar y 2 dias habiles antes (sin domingos) a las 17.
+  function holidayReminderISO(dateISO) {
+    let d = dateISO, habiles = 0;
+    while (habiles < 2) { d = addDaysISO(d, -1); if (new Date(d + "T12:00:00Z").getUTCDay() !== 0) habiles += 1; }
+    return d;
+  }
+  function holidayAvisosText(h) {
+    const n = (ui.holidayNotices || []).filter((x) => x.holiday_id === h.id);
+    const k = (kind) => n.find((x) => x.kind === kind);
+    const ap = k("aprobado"), rec = k("recordatorio");
+    const hora = (x) => formatTimestampShort(x.sent_at);
+    const r = holidayReminderISO(h.date);
+    return "Aviso al aprobar: " + (ap ? "enviado " + hora(ap) : h.approvedAt ? "se manda en unos minutos (de 8 a 21 hs)" : "-") +
+      " · Recordatorio: " + (rec ? (rec.result ? "enviado " + hora(rec) : "no hizo falta") : formatDate(r) + " 17:00");
+  }
+  function refreshHolidayNotices() {
+    cloudRequest(getCloudSyncConfig(), "/holidays/notices", { method: "GET" }).then((r) => r.json()).then((j) => {
+      ui.holidayNotices = j.items || [];
+      getHolidays().forEach((h) => { const el = document.querySelector(`[data-holiday-avisos="${h.id}"]`); if (el) el.textContent = holidayAvisosText(h); });
+    }).catch(() => {});
+  }
   function openHolidaysModal() {
+    setTimeout(refreshHolidayNotices, 0);
     const canApprove = canApproveHolidays();
     const today = todayISO();
     const list = getHolidays().slice().sort((a, b) => String(a.date).localeCompare(String(b.date)));
@@ -21889,7 +21911,7 @@
       <tr>
         <td>${escapeHtml(h.date)}</td>
         <td>${escapeHtml(h.name || "")}</td>
-        <td>${h.status === "aprobado" ? '<span class="pill green">Aprobado</span>' : '<span class="pill gray">Pendiente</span>'}</td>
+        <td>${h.status === "aprobado" ? '<span class="pill green">Aprobado</span>' : '<span class="pill gray">Pendiente</span>'}${h.status === "aprobado" && h.date > today ? `<div class="muted" style="font-size:12px;margin-top:2px" data-holiday-avisos="${escapeAttr(h.id)}">${escapeHtml(holidayAvisosText(h))}</div>` : ""}</td>
         <td>
           ${canApprove && h.status !== "aprobado" ? `<button class="btn small green" data-holiday-approve="${h.id}" type="button">Aprobar</button> ` : ""}
           ${canApprove ? `<button class="btn small danger" data-holiday-del="${h.id}" type="button">Quitar</button>` : ""}
@@ -21913,13 +21935,13 @@
         const name = document.getElementById("holiday-name").value.trim();
         if (!date) return alert("Elegi una fecha.");
         if (getHolidays().some((h) => h.date === date)) return alert("Esa fecha ya esta cargada.");
-        getHolidays().push({ id: "FER-" + Date.now(), date, name, status: canApprove ? "aprobado" : "pendiente", proposedBy: currentUser.id, approvedBy: canApprove ? currentUser.id : "", notified: false });
+        getHolidays().push({ id: "FER-" + Date.now(), date, name, status: canApprove ? "aprobado" : "pendiente", proposedBy: currentUser.id, approvedBy: canApprove ? currentUser.id : "", approvedAt: canApprove ? new Date().toISOString() : "", notified: false });
         saveState();
         openHolidaysModal();
       });
       document.querySelectorAll("[data-holiday-approve]").forEach((b) => b.addEventListener("click", () => {
         const h = getHolidays().find((x) => x.id === b.dataset.holidayApprove);
-        if (h) { h.status = "aprobado"; h.approvedBy = currentUser.id; saveState(); openHolidaysModal(); }
+        if (h) { h.status = "aprobado"; h.approvedBy = currentUser.id; h.approvedAt = new Date().toISOString(); saveState(); openHolidaysModal(); }
       }));
       document.querySelectorAll("[data-holiday-del]").forEach((b) => b.addEventListener("click", () => {
         state.holidays = getHolidays().filter((x) => x.id !== b.dataset.holidayDel);
@@ -21939,7 +21961,7 @@
     try {
       const response = await cloudRequest(config, "/clients/holiday-broadcast", {
         method: "POST",
-        body: JSON.stringify({ date: h.date, name: h.name })
+        body: JSON.stringify({ date: h.date, name: h.name, holidayId: h.id })
       });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) return alert(payload.error || "No se pudo enviar el aviso.");

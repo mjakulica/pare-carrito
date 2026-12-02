@@ -60,6 +60,14 @@ CREATE TABLE IF NOT EXISTS user_events (
   at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS user_events_at ON user_events (at);
+-- Avisos de feriado ya mandados (al aprobar, recordatorio y manuales)
+CREATE TABLE IF NOT EXISTS holiday_notices (
+  holiday_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  sent_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  result JSONB,
+  PRIMARY KEY (holiday_id, kind)
+);
 
 -- Espejo relacional (se refresca en cada subida de estado; consultas y reportes pesados)
 CREATE TABLE IF NOT EXISTS clients (
