@@ -166,7 +166,9 @@ function addContacts(list) {
   for (const c of list || []) {
     if (!c || !c.id) continue;
     const id = String(c.id);
-    const phoneJid = id.endsWith("@s.whatsapp.net") ? id : c.jid && String(c.jid).endsWith("@s.whatsapp.net") ? String(c.jid) : "";
+    // La libreria 7 trae el numero en "phoneNumber" (la 6 en "jid").
+    const pn = [c.phoneNumber, c.jid].map((x) => String(x || "")).find((x) => x.endsWith("@s.whatsapp.net")) || "";
+    const phoneJid = id.endsWith("@s.whatsapp.net") ? id : pn;
     const lidJid = id.endsWith("@lid") ? id : c.lid ? String(c.lid) : "";
     if (phoneJid && lidJid) rememberLid(lidJid, phoneJid);
     if (!phoneJid) continue; // grupos, canales y contactos sin numero visible
@@ -355,6 +357,8 @@ async function connect() {
       }
     });
     sock.ev.on("contacts.upsert", (list) => addContacts(list));
+    // Equivalencias LID -> numero que manda WhatsApp (libreria 7).
+    sock.ev.on("lid-mapping.update", (m) => { for (const x of [].concat(m || [])) if (x && x.lid && x.pn) rememberLid(x.lid, x.pn); });
     sock.ev.on("contacts.update", (list) => addContacts(list));
     sock.ev.on("messaging-history.set", (h) => {
       addContacts(h && h.contacts);
