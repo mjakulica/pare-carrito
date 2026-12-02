@@ -254,7 +254,8 @@ async function flushArchive() {
   archiveTimer = null;
   if (!archiveQueue.length || !archiveSink) return;
   const lote = archiveQueue.splice(0, 500);
-  try { await archiveSink(lote); } catch (e) {
+  try { await archiveSink(lote); info.lastArchiveOkAt = Date.now(); info.lastArchiveError = ""; } catch (e) {
+    info.lastArchiveError = String((e && e.message) || e).slice(0, 200);
     // Si el servidor no responde se reintenta (hasta 5000 pendientes, para no llenar la memoria).
     archiveQueue = lote.concat(archiveQueue).slice(0, 5000);
     archiveTimer = setTimeout(flushArchive, 30000);
@@ -268,6 +269,18 @@ function messageText(m) {
 }
 
 let rechazos405 = 0;
+// Vigilancia: a veces la conexion queda "abierta" pero WhatsApp deja de mandar mensajes (sin avisar
+// que se corto). Si de dia (7 a 23, Salta) pasan 25 minutos sin ningun mensaje, se reconecta; al
+// volver, WhatsApp entrega lo que quedo pendiente. Como mucho una vez por hora.
+setInterval(() => {
+  if (!sock || info.status !== "conectado") return;
+  const hora = new Date(Date.now() - 3 * 3600000).getUTCHours();
+  if (hora < 7 || hora >= 23) return;
+  if (Date.now() - (info.lastMsgAt || 0) < 25 * 60000 || Date.now() - (info.watchdogAt || 0) < 60 * 60000) return;
+  info.watchdogAt = Date.now();
+  console.warn("WhatsApp vinculado: 25 minutos sin mensajes, se reconecta.");
+  try { sock.end(new Error("sin mensajes, reconexion")); } catch (e) { /* nada */ }
+}, 5 * 60000).unref();
 async function connect() {
   if (sock || connecting) return;
   connecting = true;
@@ -302,6 +315,7 @@ async function connect() {
       }
       if (u.connection === "open") {
         rechazos405 = 0;
+        info.lastMsgAt = Date.now();
         info.status = "conectado";
         info.qr = "";
         info.me = digits(sock.user && sock.user.id);
@@ -348,6 +362,7 @@ async function connect() {
       (h && h.messages || []).forEach((m) => { archiveMessage(m).catch(() => {}); queueHistoryImage(m); });
     });
     sock.ev.on("messages.upsert", async ({ messages, type }) => {
+      info.lastMsgAt = Date.now();
       for (const m of messages || []) archiveMessage(m).catch(() => {});
       if (type !== "notify") return;
       for (const m of messages || []) {
@@ -439,7 +454,9 @@ async function stop() {
 }
 
 function status() {
-  return { status: info.status, qr: info.status === "esperando_qr" ? info.qr : "", me: info.me, connectedAt: info.connectedAt, lastError: info.lastError, waVersion: info.waVersion || "", receiveOnly: receiveOnly() };
+  return { status: info.status, qr: info.status === "esperando_qr" ? info.qr : "", me: info.me, connectedAt: info.connectedAt, lastError: info.lastError, waVersion: info.waVersion || "", receiveOnly: receiveOnly(),
+    lastMsgAt: info.lastMsgAt ? new Date(info.lastMsgAt).toISOString() : "", lastArchiveOkAt: info.lastArchiveOkAt ? new Date(info.lastArchiveOkAt).toISOString() : "",
+    archivePending: archiveQueue.length, lastArchiveError: info.lastArchiveError || "", watchdogAt: info.watchdogAt ? new Date(info.watchdogAt).toISOString() : "" };
 }
 
 function isConnected() {
