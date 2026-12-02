@@ -270,6 +270,21 @@ function messageText(m) {
   return String(inner.conversation || (inner.extendedTextMessage && inner.extendedTextMessage.text) || (inner.imageMessage && inner.imageMessage.caption) || "").trim();
 }
 
+// Mensajes ya pasados a la bandeja (ids), para no repetirlos si WhatsApp los entrega dos veces.
+const PROCESSED_FILE = path.join(path.dirname(DIR), "wa-processed.json");
+let procesados = [];
+try { procesados = JSON.parse(fs.readFileSync(PROCESSED_FILE, "utf8")) || []; } catch (e) { procesados = []; }
+const procesadosSet = new Set(procesados);
+let procesadosTimer = null;
+function yaProcesado(id) {
+  if (procesadosSet.has(id)) return true;
+  procesadosSet.add(id);
+  procesados.push(id);
+  if (procesados.length > 5000) procesadosSet.delete(procesados.shift());
+  clearTimeout(procesadosTimer);
+  procesadosTimer = setTimeout(() => { try { fs.writeFileSync(PROCESSED_FILE, JSON.stringify(procesados)); } catch (e) { /* nada */ } }, 2000);
+  return false;
+}
 let rechazos405 = 0;
 // Vigilancia: a veces la conexion queda "abierta" pero WhatsApp deja de mandar mensajes (sin avisar
 // que se corto). Si de dia (7 a 23, Salta) pasan 25 minutos sin ningun mensaje, se reconecta; al
@@ -368,11 +383,18 @@ async function connect() {
     sock.ev.on("messages.upsert", async ({ messages, type }) => {
       info.lastMsgAt = Date.now();
       for (const m of messages || []) archiveMessage(m).catch(() => {});
-      if (type !== "notify") return;
+      // "notify" = mensaje que llega en el momento. "append" = los que WhatsApp entrega al reconectar
+      // (despues de un corte o una reconexion): antes se guardaban en el archivo pero NO pasaban a
+      // la bandeja, y ese pedido se perdia. Ahora tambien, si son de las ultimas 12 horas. Cada
+      // mensaje se procesa una sola vez (por si llega por los dos caminos).
+      if (type !== "notify" && type !== "append") return;
       for (const m of messages || []) {
         try {
           const key = m.key || {};
           const jid = String(key.remoteJid || "");
+          const tsMsg = Number(m.messageTimestamp && m.messageTimestamp.low != null ? m.messageTimestamp.low : m.messageTimestamp || 0) * 1000;
+          if (type === "append" && (!tsMsg || Date.now() - tsMsg > 12 * 3600000)) continue;
+          if (key.id && yaProcesado(key.id)) continue;
           // Chats con personas y grupos: ni estados, ni canales, ni lo que manda el propio celular.
           if (key.fromMe || !jid || /@(broadcast|newsletter)$/.test(jid) || jid === "status@broadcast") continue;
           // Fotos (comprobantes de transferencia): se bajan y se mandan al servidor para leerlas.
