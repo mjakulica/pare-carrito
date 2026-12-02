@@ -2124,6 +2124,51 @@ app.post("/control/daily-email", authenticate, requireRole("manager", "admin"), 
   }
 });
 
+// ---------- WhatsApp vinculado: aviso antes de que se desvincule ----------
+// WhatsApp desvincula los dispositivos vinculados cuando el CELULAR principal pasa 14 dias sin
+// conectarse. Se toma como actividad del celular el ultimo mensaje escrito desde el (sale en el
+// archivo como propio; los que manda el sistema o la libreria tienen id "3EB0..." o "(sistema)").
+// Al dia 13 sin actividad se manda un correo; tambien si el vinculado se desconecta y no vuelve.
+async function linkedWatchCheck() {
+  const st = await pool.query("SELECT data->'linkedWatch' AS w, data->'appSettings'->>'whatsappEnabled' AS on FROM app_state WHERE id = 'main'").catch(() => ({ rows: [] }));
+  const w = (st.rows[0] && st.rows[0].w) || {};
+  const guardar = (nuevo) => pool.query("UPDATE app_state SET data = jsonb_set(COALESCE(data, '{}'), '{linkedWatch}', $1::jsonb) WHERE id = 'main'", [JSON.stringify({ ...w, ...nuevo })]).catch(() => {});
+  const status = await botRequest("/linked/status");
+  if (!status.ok) return;
+  const estado = String(status.status || "");
+  const correo = async (asunto, html) => {
+    const row = await pool.query("SELECT data FROM app_state WHERE id = 'main'");
+    const to = controlEmailRecipients((row.rows[0] && row.rows[0].data) || {});
+    if (!to.length) { console.warn("Aviso WhatsApp vinculado sin destinatario de correo:", asunto); return false; }
+    return sendMail(to.join(","), asunto, html);
+  };
+  // 1) Desconectado (y no por estar apagado a proposito) por mas de 30 minutos
+  if (["desvinculado", "esperando_qr", "reconectando", "conectando", "error"].includes(estado)) {
+    if (!w.caidoDesde) return guardar({ caidoDesde: new Date().toISOString(), caidoAvisado: false });
+    if (!w.caidoAvisado && Date.now() - new Date(w.caidoDesde).getTime() > 30 * 60000) {
+      await correo("WhatsApp vinculado desconectado - Pare Carrito", `<p>El WhatsApp vinculado del sistema está <strong>${estado === "esperando_qr" || estado === "desvinculado" ? "desvinculado: hay que escanear el QR de nuevo" : "desconectado" + (status.lastError ? " (" + String(status.lastError).replace(/[<>&]/g, "") + ")" : "")}</strong> desde las ${new Date(w.caidoDesde).toLocaleTimeString("es-AR", { timeZone: "America/Argentina/Salta", hour: "2-digit", minute: "2-digit" })}.</p><p>Mientras tanto no entran los pedidos ni los mensajes de ese número. Entrá a Configuración → "WhatsApp vinculado por QR".</p>`);
+      return guardar({ caidoAvisado: true });
+    }
+    return;
+  }
+  if (w.caidoDesde) await guardar({ caidoDesde: null, caidoAvisado: false });
+  if (estado !== "conectado") return;
+  // 2) Celular sin actividad 13 dias
+  const q = await pool.query("SELECT max(ts) AS t FROM whatsapp_archive WHERE from_me AND wa_id NOT LIKE '3EB0%' AND COALESCE(sender_name, '') NOT LIKE '%(sistema)'").catch(() => ({ rows: [] }));
+  const ultimo = q.rows[0] && q.rows[0].t ? new Date(q.rows[0].t) : (status.connectedAt ? new Date(status.connectedAt) : null);
+  if (!ultimo) return;
+  const dias = (Date.now() - ultimo.getTime()) / 86400000;
+  const clave = ultimo.toISOString().slice(0, 10);
+  if (dias >= 13 && w.celularAvisado !== clave) {
+    const ok = await correo("Abrí WhatsApp en el celular del negocio - Pare Carrito", `<p>El celular del WhatsApp vinculado${status.me ? " (..." + String(status.me).slice(-4) + ")" : ""} no se usa desde el <strong>${ultimo.toLocaleDateString("es-AR", { timeZone: "America/Argentina/Salta" })}</strong>.</p><p>WhatsApp desvincula el sistema si el celular pasa <strong>14 días sin conectarse</strong>. Abrí WhatsApp en ese celular con internet (y mandá un mensaje cualquiera) hoy para que no se corte.</p>`);
+    if (ok !== false) await guardar({ celularAvisado: clave });
+  }
+}
+function initLinkedWatch() {
+  setInterval(() => { linkedWatchCheck().catch((e) => console.warn("Aviso WhatsApp vinculado:", e.message)); }, 60 * 60 * 1000);
+  setTimeout(() => { linkedWatchCheck().catch(() => {}); }, 120000);
+}
+
 let controlEmailLastRunDate = "";
 async function initControlEmailScheduler() {
   try { const { rows } = await pool.query("SELECT data->>'controlEmailLastRunDate' AS d FROM app_state WHERE id = 'main'"); controlEmailLastRunDate = (rows[0] && rows[0].d) || ""; }
@@ -5649,6 +5694,7 @@ if (require.main === module) {
       initBillingScheduler();
       initDunningScheduler();
       initControlEmailScheduler();
+      initLinkedWatch();
       migratePasswordsOutOfState().finally(() => repairAccountingOnStartup()).finally(() => rebuildMirrorOnStartup());
       return app.listen(PORT, () => console.log("Pare Carrito SAS API escuchando en puerto " + PORT));
     })
