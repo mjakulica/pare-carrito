@@ -285,6 +285,18 @@ function yaProcesado(id) {
   procesadosTimer = setTimeout(() => { try { fs.writeFileSync(PROCESSED_FILE, JSON.stringify(procesados)); } catch (e) { /* nada */ } }, 2000);
   return false;
 }
+// Diagnostico: ultimos avisos de la libreria y conteo de mensajes recibidos / sin contenido.
+const logRing = [];
+function anotarLog(linea) {
+  try {
+    const j = JSON.parse(linea);
+    const err = j.err || j.error || j.ackErr || {};
+    const texto = [j.msg, err.message || (typeof err === "string" ? err : ""), j.key && j.key.remoteJid ? "chat " + String(j.key.remoteJid).replace(/\d(?=\d{4})/g, "*") : ""].filter(Boolean).join(" · ");
+    logRing.push({ at: new Date(j.time || Date.now()).toISOString(), nivel: j.level >= 50 ? "error" : "aviso", texto: String(texto).slice(0, 240) });
+  } catch (e) { logRing.push({ at: new Date().toISOString(), nivel: "aviso", texto: String(linea).slice(0, 240) }); }
+  if (logRing.length > 30) logRing.shift();
+}
+const diag = { recibidos: 0, sinContenido: 0, ultimoSinContenido: "", desde: new Date().toISOString() };
 let rechazos405 = 0;
 // Vigilancia: a veces la conexion queda "abierta" pero WhatsApp deja de mandar mensajes (sin avisar
 // que se corto). Si de dia (7 a 23, Salta) pasan 25 minutos sin ningun mensaje, se reconecta; al
@@ -317,7 +329,9 @@ async function connect() {
     try { const r = await fetchLatestBaileysVersion({ timeout: 10000 }); if (r && r.version) candidatas.push(r.version); } catch (e) { /* sigue */ }
     let version = candidatas.sort((a, b) => (b[0] - a[0]) || (b[1] - a[1]) || (b[2] - a[2]))[0];
     info.waVersion = version ? version.join(".") : "";
-    const logger = (await import("pino")).default({ level: "silent" });
+    // Avisos y errores de la libreria (no se descifra un mensaje, sesion en conflicto, etc.): se
+    // guardan los ultimos para verlos en Configuracion.
+    const logger = (await import("pino")).default({ level: "warn", base: undefined }, { write: (linea) => anotarLog(linea) });
     info.status = "conectando";
     // Se pide el historial completo al vincular (archivo de 90 dias y comprobar alias de 30 dias).
     // Ojo: presentarse como "Mac OS Desktop" junto con syncFullHistory hace que WhatsApp corte la
@@ -382,6 +396,11 @@ async function connect() {
     });
     sock.ev.on("messages.upsert", async ({ messages, type }) => {
       info.lastMsgAt = Date.now();
+      for (const m of messages || []) {
+        if (m && m.key && m.key.fromMe) continue;
+        diag.recibidos += 1;
+        if (!messageKind(m)) { diag.sinContenido += 1; diag.ultimoSinContenido = new Date().toISOString() + " tipo " + (m.messageStubType || "-") + (m.messageStubParameters ? " " + String(m.messageStubParameters).slice(0, 80) : "") + " (" + type + ")"; }
+      }
       for (const m of messages || []) archiveMessage(m).catch(() => {});
       // "notify" = mensaje que llega en el momento. "append" = los que WhatsApp entrega al reconectar
       // (despues de un corte o una reconexion): antes se guardaban en el archivo pero NO pasaban a
@@ -482,7 +501,8 @@ async function stop() {
 function status() {
   return { status: info.status, qr: info.status === "esperando_qr" ? info.qr : "", me: info.me, connectedAt: info.connectedAt, lastError: info.lastError, waVersion: info.waVersion || "", receiveOnly: receiveOnly(),
     lastMsgAt: info.lastMsgAt ? new Date(info.lastMsgAt).toISOString() : "", lastArchiveOkAt: info.lastArchiveOkAt ? new Date(info.lastArchiveOkAt).toISOString() : "",
-    archivePending: archiveQueue.length, lastArchiveError: info.lastArchiveError || "", watchdogAt: info.watchdogAt ? new Date(info.watchdogAt).toISOString() : "" };
+    archivePending: archiveQueue.length, lastArchiveError: info.lastArchiveError || "", watchdogAt: info.watchdogAt ? new Date(info.watchdogAt).toISOString() : "",
+    diag: { ...diag, logs: logRing.slice(-12) } };
 }
 
 function isConnected() {
