@@ -78,7 +78,7 @@ function queueHistoryImage(m) {
   const ts = Number(m.messageTimestamp && m.messageTimestamp.low != null ? m.messageTimestamp.low : m.messageTimestamp || 0) * 1000;
   if (!ts || ts < historyCfg.desde || ts > historyCfg.hasta) return;
   const msg = m.message || {};
-  const inner = msg.ephemeralMessage ? msg.ephemeralMessage.message || {} : msg.viewOnceMessage ? msg.viewOnceMessage.message || {} : msg;
+  const inner = innerOf(msg);
   const doc = inner.documentMessage || (inner.documentWithCaptionMessage && inner.documentWithCaptionMessage.message && inner.documentWithCaptionMessage.message.documentMessage);
   if (!inner.imageMessage && !(doc && /^(image\/|application\/pdf)/.test(doc.mimetype || ""))) return;
   if (chatExcluded(jid, jid.endsWith("@g.us") ? "" : phoneOf(jid, key))) { historyStats.excluidos += 1; return; }
@@ -209,11 +209,28 @@ function rememberJid(phone, jid) {
 let archiveSink = null;
 let archiveQueue = [];
 let archiveTimer = null;
+// Contenido real del mensaje, sacando los envoltorios de WhatsApp: mensajes temporales, de una sola
+// vista, documentos con texto y EDITADOS (cuando el cliente corrige un mensaje llega como un aviso
+// de edicion con el texto nuevo adentro; antes se descartaba y el pedido corregido no entraba).
+function innerOf(msg) {
+  let m = msg || {};
+  for (let i = 0; i < 6 && m; i++) {
+    const w = m.ephemeralMessage || m.viewOnceMessage || m.viewOnceMessageV2 || m.viewOnceMessageV2Extension || m.documentWithCaptionMessage || m.editedMessage;
+    if (w && w.message) { m = w.message; continue; }
+    if (m.protocolMessage && m.protocolMessage.editedMessage) { m = m.protocolMessage.editedMessage; continue; }
+    break;
+  }
+  return m || {};
+}
+function isEdit(msg) {
+  const m = msg || {};
+  return !!(m.editedMessage || (m.protocolMessage && m.protocolMessage.editedMessage) || (m.editedMessage && m.editedMessage.message && m.editedMessage.message.protocolMessage));
+}
 const groupNames = {};
 
 function messageKind(m) {
   const msg = m && m.message ? m.message : {};
-  const inner = msg.ephemeralMessage ? msg.ephemeralMessage.message || {} : msg.viewOnceMessage ? msg.viewOnceMessage.message || {} : msg;
+  const inner = innerOf(msg);
   const tipos = { imageMessage: "imagen", videoMessage: "video", audioMessage: "audio", documentMessage: "documento", stickerMessage: "sticker", locationMessage: "ubicacion", contactMessage: "contacto", pollCreationMessage: "encuesta", reactionMessage: "reaccion" };
   for (const k of Object.keys(tipos)) if (inner[k]) {
     const caption = (inner[k].caption || inner[k].fileName || (k === "reactionMessage" ? inner[k].text : "") || "").trim();
@@ -243,7 +260,7 @@ async function archiveMessage(m) {
   const contacto = !isGroup ? contacts[chatPhone] : null;
   const ts = Number(m.messageTimestamp && m.messageTimestamp.low != null ? m.messageTimestamp.low : m.messageTimestamp || 0) * 1000 || Date.now();
   archiveQueue.push({
-    waId: key.id || String(ts), chatId: chatPhone, isGroup, fromMe: !!key.fromMe, type: kind.type, text: kind.text, ts,
+    waId: key.id || String(ts), chatId: chatPhone, isGroup, fromMe: !!key.fromMe, type: kind.type, text: (isEdit(m.message) ? "(editado) " : "") + kind.text, ts,
     chatName: isGroup ? await groupName(jid) : (contacto && (contacto.name || contacto.notify)) || (!key.fromMe ? m.pushName || "" : ""),
     senderPhone: phoneOf(senderJid, { senderPn: key.participantPn || key.participantAlt }), senderName: key.fromMe ? "" : m.pushName || ""
   });
@@ -266,7 +283,7 @@ async function flushArchive() {
 
 function messageText(m) {
   const msg = m && m.message ? m.message : {};
-  const inner = msg.ephemeralMessage ? msg.ephemeralMessage.message || {} : msg;
+  const inner = innerOf(msg);
   return String(inner.conversation || (inner.extendedTextMessage && inner.extendedTextMessage.text) || (inner.imageMessage && inner.imageMessage.caption) || "").trim();
 }
 
@@ -455,7 +472,7 @@ async function connect() {
 // con el chat y quien lo manda. Hasta 6 MB. El servidor pasa el PDF a imagen para la IA.
 async function handleImage(m, jid, key, extra) {
   const msg = m && m.message ? m.message : {};
-  const inner = msg.ephemeralMessage ? msg.ephemeralMessage.message || {} : msg.viewOnceMessage ? msg.viewOnceMessage.message || {} : msg;
+  const inner = innerOf(msg);
   const doc = inner.documentMessage || (inner.documentWithCaptionMessage && inner.documentWithCaptionMessage.message && inner.documentWithCaptionMessage.message.documentMessage) || null;
   const media = inner.imageMessage || (doc && /^(image\/|application\/pdf)/.test(doc.mimetype || "") ? doc : null);
   if (!media || !Baileys || !sock) return;
