@@ -291,8 +291,11 @@ function anotarLog(linea) {
   try {
     const j = JSON.parse(linea);
     const err = j.err || j.error || j.ackErr || {};
-    const texto = [j.msg, err.message || (typeof err === "string" ? err : ""), j.key && j.key.remoteJid ? "chat " + String(j.key.remoteJid).replace(/\d(?=\d{4})/g, "*") : ""].filter(Boolean).join(" · ");
-    logRing.push({ at: new Date(j.time || Date.now()).toISOString(), nivel: j.level >= 50 ? "error" : "aviso", texto: String(texto).slice(0, 240) });
+    if (j.level < 40 && !/pre-?key|prekey|stream|connect|logged|conflict|replaced/i.test(String(j.msg || ""))) return; // info: solo lo util
+    const rn = j.reasonNode || (j.fullErrorNode && j.fullErrorNode.content && j.fullErrorNode.content[0]) || null;
+    const motivo = rn ? (rn.tag || "") + (rn.attrs ? " " + JSON.stringify(rn.attrs) : "") : j.fullErrorNode && j.fullErrorNode.attrs ? JSON.stringify(j.fullErrorNode.attrs) : "";
+    const texto = [j.msg, err.message || (typeof err === "string" ? err : ""), motivo, j.key && j.key.remoteJid ? "chat " + String(j.key.remoteJid).replace(/\d(?=\d{4})/g, "*") : ""].filter(Boolean).join(" · ");
+    logRing.push({ at: new Date(j.time || Date.now()).toISOString(), nivel: j.level >= 50 ? "error" : j.level >= 40 ? "aviso" : "info", texto: String(texto).slice(0, 240) });
   } catch (e) { logRing.push({ at: new Date().toISOString(), nivel: "aviso", texto: String(linea).slice(0, 240) }); }
   if (logRing.length > 30) logRing.shift();
 }
@@ -331,7 +334,7 @@ async function connect() {
     info.waVersion = version ? version.join(".") : "";
     // Avisos y errores de la libreria (no se descifra un mensaje, sesion en conflicto, etc.): se
     // guardan los ultimos para verlos en Configuracion.
-    const logger = (await import("pino")).default({ level: "warn", base: undefined }, { write: (linea) => anotarLog(linea) });
+    const logger = (await import("pino")).default({ level: "info", base: undefined }, { write: (linea) => anotarLog(linea) });
     info.status = "conectando";
     // Se pide el historial completo al vincular (archivo de 90 dias y comprobar alias de 30 dias).
     // Ojo: presentarse como "Mac OS Desktop" junto con syncFullHistory hace que WhatsApp corte la
@@ -346,6 +349,9 @@ async function connect() {
       }
       if (u.connection === "open") {
         rechazos405 = 0;
+        clearInterval(info.preKeyTimer);
+        const s0 = sock;
+        info.preKeyTimer = setInterval(() => { if (sock === s0 && s0 && s0.uploadPreKeysToServerIfRequired) s0.uploadPreKeysToServerIfRequired().catch((e) => anotarLog(JSON.stringify({ level: 50, msg: "prekeys: " + e.message }))); }, 30 * 60000);
         info.lastMsgAt = Date.now();
         info.status = "conectado";
         info.qr = "";
@@ -399,7 +405,7 @@ async function connect() {
       for (const m of messages || []) {
         if (m && m.key && m.key.fromMe) continue;
         diag.recibidos += 1;
-        if (!messageKind(m)) { diag.sinContenido += 1; diag.ultimoSinContenido = new Date().toISOString() + " tipo " + (m.messageStubType || "-") + (m.messageStubParameters ? " " + String(m.messageStubParameters).slice(0, 80) : "") + " (" + type + ")"; }
+        if (!messageKind(m)) { diag.sinContenido += 1; diag.ultimoSinContenido = new Date().toISOString() + " tipo " + (m.messageStubType || "-") + (m.messageStubParameters ? " " + String(m.messageStubParameters).slice(0, 80) : "") + " [" + Object.keys(m.message || {}).join(",").slice(0, 80) + "] (" + type + ")"; }
       }
       for (const m of messages || []) archiveMessage(m).catch(() => {});
       // "notify" = mensaje que llega en el momento. "append" = los que WhatsApp entrega al reconectar
