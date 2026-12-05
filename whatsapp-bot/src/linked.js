@@ -422,30 +422,22 @@ async function connect() {
     // Equivalencias LID -> numero que manda WhatsApp (libreria 7).
     sock.ev.on("lid-mapping.update", (m) => { for (const x of [].concat(m || [])) if (x && x.lid && x.pn) rememberLid(x.lid, x.pn); });
     sock.ev.on("contacts.update", (list) => addContacts(list));
-    sock.ev.on("messaging-history.set", (h) => {
-      addContacts(h && h.contacts);
-      // Historial que manda WhatsApp al vincular: tambien al archivo (lo de mas de 90 dias se descarta).
-      (h && h.messages || []).forEach((m) => { archiveMessage(m).catch(() => {}); queueHistoryImage(m); });
-    });
-    sock.ev.on("messages.upsert", async ({ messages, type }) => {
-      info.lastMsgAt = Date.now();
-      for (const m of messages || []) {
-        if (m && m.key && m.key.fromMe) continue;
-        diag.recibidos += 1;
-        if (!messageKind(m)) { diag.sinContenido += 1; diag.ultimoSinContenido = new Date().toISOString() + " tipo " + (m.messageStubType || "-") + (m.messageStubParameters ? " " + String(m.messageStubParameters).slice(0, 80) : "") + " [" + Object.keys(m.message || {}).join(",").slice(0, 80) + "] (" + type + ")"; }
-      }
-      for (const m of messages || []) archiveMessage(m).catch(() => {});
-      // "notify" = mensaje que llega en el momento. "append" = los que WhatsApp entrega al reconectar
-      // (despues de un corte o una reconexion): antes se guardaban en el archivo pero NO pasaban a
-      // la bandeja, y ese pedido se perdia. Ahora tambien, si son de las ultimas 12 horas. Cada
-      // mensaje se procesa una sola vez (por si llega por los dos caminos).
-      if (type !== "notify" && type !== "append") return;
-      for (const m of messages || []) {
+    // Mensajes de clientes -> bandeja de Nuevo Pedido. Llegan por tres caminos:
+    //  - "notify": en el momento;
+    //  - "append": los que WhatsApp entrega al reconectar;
+    //  - "history": el historial que manda WhatsApp al VINCULAR (por ejemplo despues de revincular
+    //    por un corte). Antes solo iban al archivo y habia que mandarlos a mano a la bandeja.
+    // Los dos ultimos solo si son de las ultimas 18 horas. Cada mensaje pasa una sola vez (por id).
+    const entrantes = async (messages, type) => {
+      const lista = (messages || []).slice();
+      const tsDe = (m) => Number(m.messageTimestamp && m.messageTimestamp.low != null ? m.messageTimestamp.low : m.messageTimestamp || 0) * 1000;
+      if (type !== "notify") lista.sort((x, y) => tsDe(x) - tsDe(y));
+      for (const m of lista) {
         try {
           const key = m.key || {};
           const jid = String(key.remoteJid || "");
-          const tsMsg = Number(m.messageTimestamp && m.messageTimestamp.low != null ? m.messageTimestamp.low : m.messageTimestamp || 0) * 1000;
-          if (type === "append" && (!tsMsg || Date.now() - tsMsg > 12 * 3600000)) continue;
+          const tsMsg = tsDe(m);
+          if (type !== "notify" && (!tsMsg || Date.now() - tsMsg > 18 * 3600000)) continue;
           if (key.id && yaProcesado(key.id)) continue;
           // Chats con personas y grupos: ni estados, ni canales, ni lo que manda el propio celular.
           if (key.fromMe || !jid || /@(broadcast|newsletter)$/.test(jid) || jid === "status@broadcast") continue;
@@ -467,6 +459,23 @@ async function connect() {
           console.error("WhatsApp vinculado, mensaje:", e.message);
         }
       }
+    };
+    sock.ev.on("messaging-history.set", (h) => {
+      addContacts(h && h.contacts);
+      // Historial que manda WhatsApp al vincular: tambien al archivo (lo de mas de 90 dias se descarta).
+      (h && h.messages || []).forEach((m) => { archiveMessage(m).catch(() => {}); queueHistoryImage(m); });
+      entrantes(h && h.messages, "history").catch(() => {});
+    });
+    sock.ev.on("messages.upsert", async ({ messages, type }) => {
+      info.lastMsgAt = Date.now();
+      for (const m of messages || []) {
+        if (m && m.key && m.key.fromMe) continue;
+        diag.recibidos += 1;
+        if (!messageKind(m)) { diag.sinContenido += 1; diag.ultimoSinContenido = new Date().toISOString() + " tipo " + (m.messageStubType || "-") + (m.messageStubParameters ? " " + String(m.messageStubParameters).slice(0, 80) : "") + " [" + Object.keys(m.message || {}).join(",").slice(0, 80) + "] (" + type + ")"; }
+      }
+      for (const m of messages || []) archiveMessage(m).catch(() => {});
+      if (type !== "notify" && type !== "append") return;
+      await entrantes(messages, type);
     });
   } catch (e) {
     sock = null;
