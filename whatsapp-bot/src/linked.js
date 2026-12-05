@@ -408,6 +408,16 @@ async function connect() {
         } else info.status = "apagado";
       }
     });
+    // WhatsApp manda avisos <status> (ej. estados con foto de los contactos) y espera que se confirme
+    // que llegaron. La libreria no los confirma: WhatsApp corta la conexion ("stream errored out ·
+    // ack status media") y deja de entregar los mensajes que vienen detras, aunque se reconecte (por
+    // eso solo revincular lo arreglaba). Se confirman aca.
+    if (sock.ws && sock.sendMessageAck) {
+      sock.ws.on("CB:status", (node) => {
+        diag.statusAcks = (diag.statusAcks || 0) + 1;
+        sock.sendMessageAck(node).catch((e) => anotarLog(JSON.stringify({ level: 50, msg: "ack status: " + e.message })));
+      });
+    }
     sock.ev.on("contacts.upsert", (list) => addContacts(list));
     // Equivalencias LID -> numero que manda WhatsApp (libreria 7).
     sock.ev.on("lid-mapping.update", (m) => { for (const x of [].concat(m || [])) if (x && x.lid && x.pn) rememberLid(x.lid, x.pn); });
