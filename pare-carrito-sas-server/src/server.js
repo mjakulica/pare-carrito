@@ -3727,18 +3727,18 @@ async function processReceipt(id, image) {
 
 // PDF (comprobante que mandan como archivo): la primera pagina se pasa a imagen, como una captura,
 // y la IA la lee igual que una foto. Usa pdftoppm (poppler).
-function pdfFirstPageToPng(buffer) {
+function pdfFirstPageToJpeg(buffer) {
   const { execFile } = require("child_process");
   const os = require("os");
   return new Promise((resolve, reject) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pdf-"));
     const entrada = path.join(dir, "in.pdf");
     fs.writeFileSync(entrada, buffer);
-    execFile("pdftoppm", ["-png", "-r", "130", "-f", "1", "-l", "1", "-singlefile", entrada, path.join(dir, "out")], { timeout: 30000 }, (err) => {
+    // JPEG (calidad 75): pesa alrededor de un 30% menos que PNG y la IA lo lee igual.
+    execFile("pdftoppm", ["-jpeg", "-jpegopt", "quality=75", "-r", "130", "-f", "1", "-l", "1", "-singlefile", entrada, path.join(dir, "out")], { timeout: 30000 }, (err) => {
       try {
         if (err) return reject(new Error(err.code === "ENOENT" ? "falta pdftoppm en el servidor" : "no se pudo abrir el PDF"));
-        const png = fs.readFileSync(path.join(dir, "out.png"));
-        resolve(png);
+        resolve(fs.readFileSync(path.join(dir, "out.jpg")));
       } catch (e) { reject(new Error("no se pudo pasar el PDF a imagen")); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
     });
   });
@@ -3785,8 +3785,8 @@ async function intakeReceipt(b, origen) {
     const buf = Buffer.from(pdf[1].replace(/\s/g, ""), "base64");
     if (buf.length > 10 * 1024 * 1024) return [413, { error: "PDF muy grande." }];
     try {
-      const png = await pdfFirstPageToPng(buf);
-      b.imageData = "data:image/png;base64," + png.toString("base64");
+      const jpg = await pdfFirstPageToJpeg(buf);
+      b.imageData = "data:image/jpeg;base64," + jpg.toString("base64");
     } catch (e) { return [422, { error: "PDF: " + e.message }]; }
   }
   let note = null;
