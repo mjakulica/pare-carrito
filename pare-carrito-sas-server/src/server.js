@@ -5627,6 +5627,11 @@ function startDunningScheduler() {
   }, 5 * 60 * 1000);
 }
 
+// ---------- Conector MCP para IA (consultas, con login OAuth de gerente) ----------
+const mcp = require("./mcp").installMcp(app, { pool, loadStateData, bcrypt, computeRemitoStatus, version: require("../package.json").version });
+app.get("/ai/connections", authenticate, requireRole("manager"), async (req, res) => res.json({ ok: true, ...(await mcp.listConnections()) }));
+app.post("/ai/connections/:client/revoke", authenticate, requireRole("manager"), async (req, res) => res.json({ ok: true, revocados: await mcp.revoke(req.params.client) }));
+
 app.use((req, res) => res.status(404).json({ error: "Ruta no encontrada." }));
 
 // ---------- Arranque: esquema + usuario administrador inicial ----------

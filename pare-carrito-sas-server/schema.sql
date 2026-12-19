@@ -314,3 +314,38 @@ CREATE TABLE IF NOT EXISTS whatsapp_archive (
 );
 CREATE INDEX IF NOT EXISTS whatsapp_archive_ts ON whatsapp_archive (ts);
 CREATE INDEX IF NOT EXISTS whatsapp_archive_chat ON whatsapp_archive (chat_id, ts);
+
+-- Conector MCP para IA: clientes OAuth registrados, codigos de autorizacion, tokens (solo hash) y registro de consultas
+CREATE TABLE IF NOT EXISTS oauth_clients (
+  client_id TEXT PRIMARY KEY,
+  name TEXT,
+  redirect_uris JSONB NOT NULL DEFAULT '[]',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS oauth_codes (
+  code_hash TEXT PRIMARY KEY,
+  client_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  redirect_uri TEXT NOT NULL,
+  code_challenge TEXT NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE IF NOT EXISTS oauth_tokens (
+  token_hash TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  client_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL,
+  revoked BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_used_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS oauth_tokens_client ON oauth_tokens (client_id);
+CREATE TABLE IF NOT EXISTS mcp_log (
+  id BIGSERIAL PRIMARY KEY,
+  at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  username TEXT,
+  client_id TEXT,
+  tool TEXT,
+  args JSONB
+);
