@@ -9,7 +9,7 @@
   // Precios, ni por el motor automatico, ni por relaciones, importaciones o precio de mercado. El
   // servidor lo vuelve a controlar en cada cambio de precio.
   const MIN_MARGIN_PCT = 8;
-  const APP_VERSION = "v160";
+  const APP_VERSION = "v161";
   const WHATSAPP_LINK = "https://wa.me/5493874566725";
   const WHATSAPP_REGISTER_LINK = "https://api.whatsapp.com/send?phone=5493874566725&text=*Hola!*%20%F0%9F%91%8B%20Me%20interesa%20trabajar%20con%20ustedes%2C%20acabo%20de%20registrarme%20en%20su%20p%C3%A1gina.";
   const WHATSAPP_SVG = `<svg viewBox="0 0 32 32" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M16 .8C7.6.8.8 7.6.8 16c0 2.7.7 5.3 2 7.6L.8 31.2l7.8-2c2.2 1.2 4.7 1.9 7.4 1.9 8.4 0 15.2-6.8 15.2-15.1S24.4.8 16 .8zm0 27.5c-2.4 0-4.7-.6-6.7-1.8l-.5-.3-4.6 1.2 1.2-4.5-.3-.5c-1.3-2-2-4.4-2-6.9C3.1 8.9 8.9 3.1 16 3.1S28.9 8.9 28.9 16 23.1 28.3 16 28.3zm7.1-9.2c-.4-.2-2.3-1.1-2.7-1.3-.4-.1-.6-.2-.9.2-.3.4-1 1.3-1.2 1.5-.2.2-.4.3-.8.1-.4-.2-1.6-.6-3.1-1.9-1.1-1-1.9-2.3-2.1-2.6-.2-.4 0-.6.2-.8.2-.2.4-.4.6-.7.2-.2.3-.4.4-.7.1-.3.1-.5 0-.7-.1-.2-.9-2.1-1.2-2.9-.3-.8-.6-.7-.9-.7h-.8c-.3 0-.7.1-1 .5-.4.4-1.4 1.3-1.4 3.2s1.4 3.7 1.6 4c.2.3 2.8 4.3 6.8 6 .9.4 1.7.7 2.3.9 1 .3 1.8.3 2.5.2.8-.1 2.3-.9 2.7-1.9.3-.9.3-1.7.2-1.9-.1-.1-.3-.2-.7-.4z"/></svg>`;
@@ -5511,6 +5511,7 @@
       ${renderPendingTransfersBanner()}
       ${renderPendingUsersBanner()}
       ${renderPendingHolidaysBanner()}
+      ${renderPendingClientsBanner()}
       ${renderPendingReplacementsBanner()}
       ${unassignedOrderedBannerHtml()}
       ${["manager", "admin"].includes(currentUser.role) ? controlDashboardHtml() : ""}
@@ -7030,11 +7031,11 @@
     if (!clients.length) {
       return pageShell(
         "Nuevo Pedido",
-        "No hay una cuenta de cliente activa vinculada a este usuario.",
-        "",
+        isCustomerOrder ? "No hay una cuenta de cliente activa vinculada a este usuario." : "Todavía no hay clientes cargados.",
+        isCustomerOrder ? "" : `<button class="btn primary" id="order-new-client-btn" type="button">+ Nuevo cliente</button>`,
         `<div class="panel empty">No hay clientes disponibles para cargar pedidos.</div>`,
         "nuevo-pedido"
-      );
+      ) + (isCustomerOrder ? "" : (afterRender.push(() => { const b = document.getElementById("order-new-client-btn"); if (b) b.addEventListener("click", openQuickClientForm); }), ""));
     }
     if (isCustomerOrder && (!ui.selectedClientId || !clients.some((client) => client.id === ui.selectedClientId))) {
       ui.selectedClientId = clients[0] ? clients[0].id : "";
@@ -7111,7 +7112,7 @@
     return pageShell(
       "Nuevo Pedido",
       isCustomerOrder ? "Cargue su pedido. Los precios son de referencia." : "Carga rápida con favoritos por cliente.",
-      `<button class="btn ghost" data-route="pedidos">${isCustomerOrder ? "Ver mis pedidos" : "Ver pedidos"}</button>${isCustomerOrder ? "" : `<button class="btn ghost" id="order-holidays-btn" type="button">Feriados</button>`}`,
+      `<button class="btn ghost" data-route="pedidos">${isCustomerOrder ? "Ver mis pedidos" : "Ver pedidos"}</button>${isCustomerOrder ? "" : `<button class="btn ghost" id="order-holidays-btn" type="button">Feriados</button><button class="btn ghost" id="order-new-client-btn" type="button">+ Nuevo cliente</button>`}`,
       `
       ${!isCustomerOrder && WA_INBOX_ROLES.includes(currentUser.role) ? `<div id="wa-inbox">${whatsappInboxHtml()}</div>` : ""}
       <form id="new-order-form" class="grid ${isCustomerOrder ? "customer-order-form" : "admin-order-form"}">
@@ -7456,6 +7457,8 @@
     });
     const orderHolidaysBtn = document.getElementById("order-holidays-btn");
     if (orderHolidaysBtn) orderHolidaysBtn.addEventListener("click", openHolidaysModal);
+    const orderNewClientBtn = document.getElementById("order-new-client-btn");
+    if (orderNewClientBtn) orderNewClientBtn.addEventListener("click", openQuickClientForm);
     document.querySelectorAll("[data-order-view]").forEach((button) => button.addEventListener("click", () => {
       ui.orderView = button.dataset.orderView || "grid";
       render();
@@ -9076,7 +9079,7 @@
       return `
         <tr>
           <td><strong>${escapeHtml(client.id)}</strong></td>
-          <td>${escapeHtml(client.name)}<br><span class="muted">${escapeHtml(client.address || "")}</span></td>
+          <td>${escapeHtml(client.name)}${client.reviewPending ? ` <span class="pill amber" title="Abrilo con Editar, completá precios y forma de pago y guardá">Nuevo · cargado por ${escapeHtml((client.createdBy && client.createdBy.name) || "empleado")}</span>` : ""}<br><span class="muted">${escapeHtml(client.address || "")}</span></td>
           <td>${escapeHtml(client.zone || "-")}</td>
           <td>${escapeHtml(client.openingTime || "-")}</td>
           <td>${escapeHtml(vehicle ? vehicle.name : client.vehicleId)}</td>
@@ -22023,6 +22026,68 @@
     }
   }
 
+  // Alta rapida de cliente desde Nuevo Pedido (tambien para empleados, que no ven la pagina Clientes).
+  // Numero siguiente automatico (gerente/admin lo pueden cambiar). Lo que carga un empleado queda
+  // "para revisar": aviso en Inicio del gerente/admin hasta que se abre y guarda en Clientes.
+  function openQuickClientForm() {
+    const puedeNumero = ["manager", "admin"].includes(currentUser.role);
+    const nextId = suggestClientId();
+    showModal("Nuevo cliente", `
+      <form id="quick-client-form" class="form-grid">
+        <div class="field"><label>Número de cliente</label><input id="qc-id" value="${escapeAttr(nextId)}" ${puedeNumero ? "" : "readonly"} inputmode="numeric" /></div>
+        <div class="field span-3"><label>Nombre del local *</label><input id="qc-name" required placeholder="Ej. La Parada Sanguchera" /></div>
+        <div class="field span-2"><label>Teléfono de WhatsApp</label><input id="qc-phone" inputmode="tel" placeholder="Ej. 387 5123456" /></div>
+        <div class="field span-2"><label>Dirección</label><input id="qc-address" /></div>
+        <div class="field"><label>Zona</label><input id="qc-zone" /></div>
+        <div class="field"><label>Vehículo</label><select id="qc-vehicle">${activeVehicles().map((v) => `<option value="${escapeAttr(v.id)}">${escapeHtml(v.name)}</option>`).join("")}</select></div>
+        <div class="field span-2"><label>Notas</label><input id="qc-notes" placeholder="Horario, referencia, quién recibe..." /></div>
+      </form>
+      <p class="muted" style="font-size:12px;margin:6px 0 0">Con el teléfono de WhatsApp, sus pedidos entran solos a la bandeja como de este cliente. En el celular del negocio agendalo como <strong>"${escapeHtml(String(Number(nextId) || nextId))}) Nombre"</strong>.${puedeNumero ? "" : " El gerente revisa el resto de los datos (precios, forma de pago, factura)."}</p>`,
+      () => {
+        setTimeout(() => { const n = document.getElementById("qc-name"); if (n) n.focus(); }, 50);
+        document.getElementById("modal-save").addEventListener("click", () => {
+          const id = String(document.getElementById("qc-id").value || "").trim();
+          const name = document.getElementById("qc-name").value.trim();
+          if (!name) return alert("Poné el nombre del local.");
+          if (!id) return alert("Falta el número de cliente.");
+          if (getClient(id)) return alert("Ya existe un cliente con el número " + id + ". Usá otro.");
+          let phone = document.getElementById("qc-phone").value.replace(/\D/g, "");
+          if (phone.length === 10) phone = "549" + phone;
+          if (phone) {
+            const ya = (state.clients || []).find((c) => c && [c.phone].concat(c.phones || []).some((p) => String(p || "").replace(/\D/g, "").slice(-8) === phone.slice(-8)));
+            if (ya && !confirm("Ese teléfono ya es del cliente " + ya.id + " - " + ya.name + ". ¿Crear igual otro cliente?")) return;
+          }
+          const ahora = new Date().toISOString();
+          const client = {
+            id, name, address: document.getElementById("qc-address").value.trim(), bankAliases: [], zone: document.getElementById("qc-zone").value.trim(),
+            openingTime: "", maxDeliveryTime: "", phone, phones: [], email: "", billingEmail: "", contactName: "",
+            paymentType: "cuenta_corriente", paymentDay: "", priceTier: "general", priceAdjustmentPct: 0, shippingFee: 0, parentClientId: "",
+            needsInvoice: false, cuit: "", legalName: "", invoiceType: "Sin Factura", condicionIva: "", invoiceFrequency: "",
+            vehicleId: document.getElementById("qc-vehicle").value, isActive: true, notes: document.getElementById("qc-notes").value.trim(),
+            createdAt: ahora, updatedAt: ahora, createdBy: { id: currentUser.id, name: currentUser.name || currentUser.username || "" },
+            reviewPending: currentUser.role === "employee"
+          };
+          state.clients.push(client);
+          saveState();
+          closeModal();
+          ui.selectedClientId = id;
+          render();
+          alert("Cliente " + id + " - " + name + " creado. Ya está elegido en el pedido.");
+        });
+      },
+      { saveLabel: "Crear cliente" }
+    );
+  }
+  function renderPendingClientsBanner() {
+    if (!["manager", "admin"].includes(currentUser.role)) return "";
+    const count = (state.clients || []).filter((c) => c && c.reviewPending).length;
+    if (!count) return "";
+    return `<a class="pending-transfers-banner pending-users-banner" data-route="clientes" title="Clientes cargados por empleados para revisar">
+        <span class="pending-transfers-count">${count}</span>
+        <span class="pending-transfers-label">Cliente${count === 1 ? "" : "s"} nuevo${count === 1 ? "" : "s"} para revisar</span>
+      </a>`;
+  }
+
   function openClientForm(id) {
     const client = id ? getClient(id) : null;
     const nextId = suggestClientId();
@@ -22123,6 +22188,7 @@
           payload.updatedAt = new Date().toISOString();
           if (client) {
             Object.assign(client, payload);
+            if (client.reviewPending) client.reviewPending = false; // revisado por gerente/admin
             syncCustomerUserForClient(payload);
           }
           else {
