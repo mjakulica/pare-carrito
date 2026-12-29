@@ -9,7 +9,7 @@
   // Precios, ni por el motor automatico, ni por relaciones, importaciones o precio de mercado. El
   // servidor lo vuelve a controlar en cada cambio de precio.
   const MIN_MARGIN_PCT = 8;
-  const APP_VERSION = "v161";
+  const APP_VERSION = "v162";
   const WHATSAPP_LINK = "https://wa.me/5493874566725";
   const WHATSAPP_REGISTER_LINK = "https://api.whatsapp.com/send?phone=5493874566725&text=*Hola!*%20%F0%9F%91%8B%20Me%20interesa%20trabajar%20con%20ustedes%2C%20acabo%20de%20registrarme%20en%20su%20p%C3%A1gina.";
   const WHATSAPP_SVG = `<svg viewBox="0 0 32 32" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M16 .8C7.6.8.8 7.6.8 16c0 2.7.7 5.3 2 7.6L.8 31.2l7.8-2c2.2 1.2 4.7 1.9 7.4 1.9 8.4 0 15.2-6.8 15.2-15.1S24.4.8 16 .8zm0 27.5c-2.4 0-4.7-.6-6.7-1.8l-.5-.3-4.6 1.2 1.2-4.5-.3-.5c-1.3-2-2-4.4-2-6.9C3.1 8.9 8.9 3.1 16 3.1S28.9 8.9 28.9 16 23.1 28.3 16 28.3zm7.1-9.2c-.4-.2-2.3-1.1-2.7-1.3-.4-.1-.6-.2-.9.2-.3.4-1 1.3-1.2 1.5-.2.2-.4.3-.8.1-.4-.2-1.6-.6-3.1-1.9-1.1-1-1.9-2.3-2.1-2.6-.2-.4 0-.6.2-.8.2-.2.4-.4.6-.7.2-.2.3-.4.4-.7.1-.3.1-.5 0-.7-.1-.2-.9-2.1-1.2-2.9-.3-.8-.6-.7-.9-.7h-.8c-.3 0-.7.1-1 .5-.4.4-1.4 1.3-1.4 3.2s1.4 3.7 1.6 4c.2.3 2.8 4.3 6.8 6 .9.4 1.7.7 2.3.9 1 .3 1.8.3 2.5.2.8-.1 2.3-.9 2.7-1.9.3-.9.3-1.7.2-1.9-.1-.1-.3-.2-.7-.4z"/></svg>`;
@@ -7112,7 +7112,7 @@
     return pageShell(
       "Nuevo Pedido",
       isCustomerOrder ? "Cargue su pedido. Los precios son de referencia." : "Carga rápida con favoritos por cliente.",
-      `<button class="btn ghost" data-route="pedidos">${isCustomerOrder ? "Ver mis pedidos" : "Ver pedidos"}</button>${isCustomerOrder ? "" : `<button class="btn ghost" id="order-holidays-btn" type="button">Feriados</button><button class="btn ghost" id="order-new-client-btn" type="button">+ Nuevo cliente</button>`}`,
+      `<button class="btn ghost" data-route="pedidos">${isCustomerOrder ? "Ver mis pedidos" : "Ver pedidos"}</button>${isCustomerOrder ? "" : `<button class="btn ghost" id="order-holidays-btn" type="button">Feriados</button><button class="btn ghost" id="order-new-client-btn" type="button">+ Nuevo cliente</button>${currentUser.role === "employee" ? `<button class="btn ghost" id="order-price-sim-btn" type="button">Simular precio</button>` : ""}`}`,
       `
       ${!isCustomerOrder && WA_INBOX_ROLES.includes(currentUser.role) ? `<div id="wa-inbox">${whatsappInboxHtml()}</div>` : ""}
       <form id="new-order-form" class="grid ${isCustomerOrder ? "customer-order-form" : "admin-order-form"}">
@@ -7459,6 +7459,8 @@
     if (orderHolidaysBtn) orderHolidaysBtn.addEventListener("click", openHolidaysModal);
     const orderNewClientBtn = document.getElementById("order-new-client-btn");
     if (orderNewClientBtn) orderNewClientBtn.addEventListener("click", openQuickClientForm);
+    const orderPriceSimBtn = document.getElementById("order-price-sim-btn");
+    if (orderPriceSimBtn) orderPriceSimBtn.addEventListener("click", () => openPriceSimulator(ui.selectedClientId));
     document.querySelectorAll("[data-order-view]").forEach((button) => button.addEventListener("click", () => {
       ui.orderView = button.dataset.orderView || "grid";
       render();
@@ -22024,6 +22026,63 @@
     } catch (error) {
       alert("Error al enviar: " + error.message);
     }
+  }
+
+  // Simulador de precio de venta (empleados, en Nuevo Pedido): antes de comprar en el mercado, el
+  // empleado pone lo que le cuesta el producto y ve a cuanto le quedaria a ESE cliente, para
+  // consultarlo con el. Usa la misma regla que al cargar una compra: se mantiene el margen actual del
+  // producto (minimo MIN_MARGIN_PCT) y despues el ajuste del cliente, "Al costo" e IVA si factura.
+  // No guarda nada ni muestra el margen.
+  function simulatedSalePrice(product, client, newCost) {
+    const rec = state.prices[product.id] || {};
+    const costoActual = getProductCost(product.id);
+    const precioActual = getProductPrice(product.id);
+    const cost = Number(newCost) > 0 ? Number(newCost) : costoActual;
+    let margen = Number(rec.marginPct) > 0 ? Number(rec.marginPct) : calcMargin(costoActual, precioActual);
+    margen = Math.max(roundOne(margen), MIN_MARGIN_PCT);
+    const lista = Number(newCost) > 0 ? Math.max(Math.ceil(cost * (1 + margen / 100)), minListPrice(cost)) : precioActual;
+    const base = client && client.priceTier === "al_costo" ? cost : lista;
+    const ajuste = client ? Number(client.priceAdjustmentPct || 0) : 0;
+    const neto = Math.max(0, base * (1 + ajuste / 100));
+    const iva = client && shouldApplyInvoiceVat(client) ? getIvaRate(product.ivaType) : 0;
+    return { neto, iva, final: neto * (1 + iva / 100), hoy: getAdjustedProductPrice(product, client) * (1 + iva / 100) };
+  }
+  function openPriceSimulator(clientId) {
+    const c0 = clientId ? getClient(clientId) : null;
+    showModal("Simular precio de venta", `
+      <div class="form-grid">
+        <div class="field span-2"><label>Cliente</label><input id="ps-client" list="ps-clients" value="${escapeAttr(c0 ? c0.id + " - " + c0.name : "")}" placeholder="Número o nombre" autocomplete="off" />
+          <datalist id="ps-clients">${activeClients().map((c) => `<option value="${escapeAttr(c.id + " - " + c.name)}"></option>`).join("")}</datalist></div>
+        <div class="field span-2"><label>Producto</label><input id="ps-product" list="ps-products" placeholder="Ej. Tomate Cajon" autocomplete="off" />
+          <datalist id="ps-products">${activeProductsByName().map((p) => `<option value="${escapeAttr(p.name)}"></option>`).join("")}</datalist></div>
+        <div class="field"><label>Lo que cuesta en el mercado</label><input id="ps-cost" inputmode="decimal" placeholder="Por unidad del producto" /></div>
+        <div class="field"><label>Cantidad</label><input id="ps-qty" inputmode="decimal" value="1" /></div>
+      </div>
+      <div id="ps-result" class="panel" style="margin-top:10px"><p class="muted" style="margin:0">Elegí cliente y producto.</p></div>
+      <p class="muted" style="font-size:12px;margin:6px 0 0">Es solo una consulta: no cambia precios ni carga nada. Si no ponés lo que cuesta, muestra el precio de hoy.</p>`,
+      () => {
+        const pintar = () => {
+          const box = document.getElementById("ps-result");
+          if (!box) return;
+          const c = findClientByInput(document.getElementById("ps-client").value);
+          const p = findProductByInput(document.getElementById("ps-product").value);
+          if (!c || !p) { box.innerHTML = `<p class="muted" style="margin:0">Elegí cliente y producto de la lista.</p>`; return; }
+          const costo = parseAmount(document.getElementById("ps-cost").value);
+          const qty = parseAmount(document.getElementById("ps-qty").value) || 1;
+          const r = simulatedSalePrice(p, c, costo);
+          const dif = r.hoy > 0 ? ((r.final - r.hoy) / r.hoy) * 100 : 0;
+          box.innerHTML = `<div style="font-size:13px" class="muted">${escapeHtml(c.id + " - " + c.name)} · ${escapeHtml(p.name)} (${escapeHtml(p.unitType || "")})</div>
+            <div style="font-size:22px;font-weight:800;margin:4px 0">${formatMoney(r.final)} <span style="font-size:14px;font-weight:600">por ${escapeHtml(p.unitType || "unidad")}${r.iva ? " (con IVA " + formatNumber(r.iva) + "%)" : ""}</span></div>
+            ${qty !== 1 ? `<div style="font-size:16px;font-weight:700">Total ${formatNumber(qty)}: ${formatMoney(r.final * qty)}</div>` : ""}
+            ${costo > 0 ? `<div class="muted" style="font-size:13px;margin-top:4px">Hoy le cobramos ${formatMoney(r.hoy)} ${Math.abs(dif) >= 0.5 ? `· <strong style="color:${dif > 0 ? "#b42318" : "var(--green)"}">${dif > 0 ? "sube" : "baja"} ${formatNumber(Math.abs(dif))}%</strong>` : "· mismo precio"}</div>` : ""}`;
+        };
+        ["ps-client", "ps-product", "ps-cost", "ps-qty"].forEach((id) => { const el = document.getElementById(id); if (el) { el.addEventListener("input", pintar); el.addEventListener("change", pintar); } });
+        const save = document.getElementById("modal-save");
+        if (save) save.style.display = "none";
+        pintar();
+      },
+      { cancelLabel: "Cerrar" }
+    );
   }
 
   // Alta rapida de cliente desde Nuevo Pedido (tambien para empleados, que no ven la pagina Clientes).
