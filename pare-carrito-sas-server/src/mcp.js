@@ -419,15 +419,114 @@ function buildTools({ pool, loadStateData, computeRemitoStatus }) {
     },
     {
       name: "compras", title: "Compras y gastos",
-      description: "Compras y gastos en un rango (fecha, proveedor, producto o descripción, cantidad, costo).",
-      inputSchema: { type: "object", properties: { ...fechaProps, texto: { type: "string", description: "Filtrar por proveedor, producto o descripción (opcional)" } } },
+      description: "Compras de mercadería (con el detalle de cada producto), pagos a proveedores, fletes y otros gastos de un rango, con totales separados. Con agrupar='producto' devuelve cuánto se compró de cada producto y a qué costo promedio.",
+      inputSchema: { type: "object", properties: { ...fechaProps, texto: { type: "string", description: "Filtrar por proveedor, producto o descripción (opcional)" }, agrupar: { type: "string", enum: ["registro", "producto"], description: "registro (por defecto) o producto" } } },
       run: async (a) => {
         const d = await estado();
         const { desde, hasta } = rango(a);
         const n = norm(a.texto);
-        const lista = (d.purchases || []).filter((p) => p && !p.deletedAt && p.status !== "anulado" && String(p.date || "") >= desde && String(p.date || "") <= hasta && (!n || norm([p.providerName, p.productName, p.description].join(" ")).includes(n)));
-        return { desde, hasta, cantidad: lista.length, total: r2(lista.reduce((t, p) => t + Number(p.totalCost || 0), 0)),
-          compras: lista.slice(0, 500).map((p) => ({ fecha: p.date, proveedor: p.providerName || "", producto: p.productName || "", descripcion: p.description || "", cantidad: p.quantity, costoUnitario: r2(p.unitCost), total: r2(p.totalCost), tipo: p.expenseType || "" })) };
+        const tipoDe = (p) => p.expenseType === "provider_payment" ? "pago a proveedor" : p.expenseType === "freight" ? "flete" : p.expenseType === "other_expense" ? "gasto" : p.expenseType === "cash_movement" ? "movimiento de caja" : p.expenseType === "market_price" ? "precio de mercado" : "mercaderia";
+        const itemsDe = (p) => Array.isArray(p.items) && p.items.length ? p.items : p.productId || p.productName ? [{ productName: p.productName, quantity: p.quantity, unitCost: p.unitCost, totalCost: p.totalCost, unitType: p.unitType }] : [];
+        const lista = (d.purchases || []).filter((p) => p && !p.deletedAt && p.status !== "anulado" && String(p.date || "") >= desde && String(p.date || "") <= hasta)
+          .filter((p) => !n || norm([p.providerName, p.productName, p.description].concat(itemsDe(p).map((i) => i.productName)).join(" ")).includes(n));
+        const totales = {};
+        lista.forEach((p) => { const t = tipoDe(p); totales[t] = r2((totales[t] || 0) + Number(p.totalCost || 0)); });
+        if (a.agrupar === "producto") {
+          const prod = {};
+          lista.filter((p) => tipoDe(p) === "mercaderia").forEach((p) => itemsDe(p).forEach((i) => {
+            const k = (i.productName || "(sin producto)") + (i.unitType ? " (" + i.unitType + ")" : "");
+            const f = prod[k] || (prod[k] = { producto: k, cantidad: 0, total: 0 });
+            f.cantidad += Number(i.quantity || 0); f.total += Number(i.totalCost != null ? i.totalCost : Number(i.quantity || 0) * Number(i.unitCost || 0));
+          }));
+          return { desde, hasta, totales, productos: Object.values(prod).map((f) => ({ ...f, cantidad: r2(f.cantidad), total: r2(f.total), costoPromedio: f.cantidad ? r2(f.total / f.cantidad) : null })).sort((x, y) => y.total - x.total).slice(0, 300) };
+        }
+        return { desde, hasta, totales, registros: lista.slice(0, 400).map((p) => ({ fecha: p.date, tipo: tipoDe(p), proveedor: p.providerName || "", descripcion: p.description || "", total: r2(p.totalCost), productos: itemsDe(p).map((i) => ({ producto: i.productName, cantidad: i.quantity, unidad: i.unitType || undefined, costoUnitario: r2(i.unitCost), total: r2(i.totalCost != null ? i.totalCost : Number(i.quantity || 0) * Number(i.unitCost || 0)) })) })) };
+      }
+    },
+    {
+      name: "cajas", title: "Cajas",
+      description: "Saldo de cada caja (general, banco y la de efectivo de cada usuario, con el nombre del usuario) y, si se indica la caja, sus movimientos de un rango.",
+      inputSchema: { type: "object", properties: { caja: { type: "string", description: "Id de la caja (ej. cash-user-USR-006) o nombre del usuario (opcional)" }, ...fechaProps } },
+      run: async (a) => {
+        const d = await estado();
+        const nombre = (id) => { if (String(id).startsWith("cash-user-")) { const u = (d.users || []).find((x) => x && "cash-user-" + x.id === id); return u ? "Efectivo de " + u.name + " (" + u.role + ")" : "Efectivo de usuario " + id.slice(10); } const b = (d.cashBoxes || []).find((x) => x && x.id === id); return b ? b.name : id === "cash-banco" ? "Banco" : id === "cash-general" ? "General" : id; };
+        const caja = (e) => e.cashBoxId || "cash-general";
+        const saldos = {};
+        (d.caja || []).forEach((e) => { const c = caja(e); saldos[c] = r2((saldos[c] || 0) + Number(e.amountIngreso || 0) - Number(e.amountEgreso || 0)); });
+        const res = { cajas: Object.entries(saldos).map(([id, saldo]) => ({ id, nombre: nombre(id), saldo })) };
+        if (a.caja) {
+          const t = norm(a.caja);
+          const id = Object.keys(saldos).find((x) => x === a.caja) || Object.keys(saldos).find((x) => norm(nombre(x)).includes(t));
+          if (!id) throw new Error("No encontré esa caja.");
+          const { desde, hasta } = rango(a.desde || a.fecha ? a : { desde: addDays(hoySalta(), -30), hasta: hoySalta() });
+          const movs = (d.caja || []).filter((e) => caja(e) === id && String(e.date || "") >= desde && String(e.date || "") <= hasta).sort((x, y) => String(x.date).localeCompare(String(y.date)));
+          res.caja = { id, nombre: nombre(id), desde, hasta, ingresos: r2(movs.reduce((s2, e) => s2 + Number(e.amountIngreso || 0), 0)), egresos: r2(movs.reduce((s2, e) => s2 + Number(e.amountEgreso || 0), 0)),
+            movimientos: movs.slice(-300).map((e) => ({ fecha: e.date, tipo: e.type, descripcion: e.description || "", ingreso: r2(e.amountIngreso), egreso: r2(e.amountEgreso), relacionado: e.relatedEntityId || "" })) };
+        }
+        return res;
+      }
+    },
+    {
+      name: "deuda_del_periodo", title: "Deuda generada en un período",
+      description: "Por cliente: cuánto se le vendió y cuánto pagó en un rango (por fecha del pedido y del pago), y la diferencia (deuda que se sumó en ese período).",
+      inputSchema: { type: "object", properties: { ...fechaProps } },
+      run: async (a) => {
+        const d = await estado();
+        const { desde, hasta } = rango(a);
+        const fila = {};
+        const f = (id) => fila[id] || (fila[id] = { cliente: clienteNombre(d, id), vendido: 0, pagado: 0 });
+        (d.orders || []).filter((o) => activos(o) && o.date >= desde && o.date <= hasta).forEach((o) => { f(o.clientId).vendido += Number(o.totalAmount || 0); });
+        (d.payments || []).filter((p) => p && p.status !== "anulado" && String(p.date || "") >= desde && String(p.date || "") <= hasta).forEach((p) => { f(p.clientId).pagado += Number(p.amount || 0); });
+        const lista = Object.values(fila).map((x) => ({ ...x, vendido: r2(x.vendido), pagado: r2(x.pagado), diferencia: r2(x.vendido - x.pagado) })).sort((x, y) => y.diferencia - x.diferencia);
+        return { desde, hasta, vendido: r2(lista.reduce((s2, x) => s2 + x.vendido, 0)), pagado: r2(lista.reduce((s2, x) => s2 + x.pagado, 0)), clientes: lista };
+      }
+    },
+    {
+      name: "comprobantes_whatsapp", title: "Comprobantes de transferencia por WhatsApp",
+      description: "Comprobantes que llegaron por WhatsApp y qué pasó con cada uno: registrado (con el pago), pendiente de revisar (y por qué), descartado o no era comprobante. Filtrable por cliente, estado y días.",
+      inputSchema: { type: "object", properties: { cliente: { type: "string", description: "Número o nombre del cliente (opcional)" }, estado: { type: "string", enum: ["todos", "pendiente", "registrado", "descartado", "no_es"], description: "Por defecto todos" }, dias: { type: "number", description: "Últimos N días (por defecto 30)" } } },
+      run: async (a) => {
+        const d = await estado();
+        const c = a.cliente ? buscarCliente(d, a.cliente) : null;
+        const dias = Math.min(400, Math.max(1, Number(a.dias) || 30));
+        const params = [String(dias)];
+        let where = "COALESCE(msg_ts, created_at) > now() - ($1 || ' days')::interval";
+        if (a.estado && a.estado !== "todos") { params.push(a.estado); where += " AND status = $" + params.length; }
+        const { rows } = await pool.query(`SELECT r.id, r.status, r.client_id, r.phone, r.chat_id, r.sender_name, r.note, r.dup_of, r.payment_id, r.historic, r.ai, to_char(COALESCE(r.msg_ts, r.created_at) AT TIME ZONE 'America/Argentina/Salta', 'YYYY-MM-DD HH24:MI') AS llego,
+          (SELECT chat_name FROM whatsapp_archive w WHERE w.chat_id = r.chat_id AND COALESCE(w.chat_name,'') <> '' ORDER BY ts DESC LIMIT 1) AS chat_name
+          FROM wa_receipts r WHERE ${where} ORDER BY COALESCE(r.msg_ts, r.created_at) DESC LIMIT 400`, params);
+        const tel8 = (x) => String(x || "").replace(/\D/g, "").slice(-8);
+        const clienteDe = (r) => {
+          if (r.client_id) return r.client_id;
+          const chat = String(r.chat_id || "");
+          const g = chat.endsWith("@g.us") ? (d.clients || []).find((x) => (x.waGroups || []).includes(chat)) : null;
+          if (g) return g.id;
+          const t = tel8(r.phone || chat);
+          const p = t.length === 8 ? (d.clients || []).find((x) => [x.phone].concat(x.phones || []).some((ph) => tel8(ph) === t)) : null;
+          if (p) return p.id;
+          const k = String(r.chat_name || "").match(/^\s*(\d{1,4})\s*[)\-.:]/);
+          const n2 = k ? (d.clients || []).find((x) => /^\d+$/.test(String(x.id)) && Number(x.id) === Number(k[1])) : null;
+          return n2 ? n2.id : "";
+        };
+        return rows.map((r) => ({ ...r, cliente_id: clienteDe(r) })).filter((r) => !c || r.cliente_id === c.id).slice(0, 200).map((r) => {
+          const ai = r.ai || {};
+          const motivos = [r.note, r.dup_of ? "nº de operación repetido (#" + r.dup_of + ")" : "", ai.confianza && ai.confianza !== "alta" ? "la IA no está segura (" + ai.confianza + ")" : "", !r.cliente_id ? "sin cliente vinculado" : ""].filter(Boolean);
+          return { llego: r.llego, chat: r.chat_name || r.sender_name || r.chat_id, cliente: r.cliente_id ? clienteNombre(d, r.cliente_id) : "", estado: r.status, monto: ai.monto != null ? r2(ai.monto) : null, fechaComprobante: ai.fecha || null, banco: ai.banco || null, de: ai.origen_nombre || null, operacion: ai.operacion || null, pago: r.payment_id || null, viejo: r.historic || undefined, motivos: r.status === "pendiente" ? motivos : undefined };
+        });
+      }
+    },
+    {
+      name: "movimientos_banco", title: "Movimientos de los resúmenes del banco",
+      description: "Créditos de los resúmenes bancarios subidos: pendientes (sin registrar), registrados (con su pago) o descartados. Filtrable por texto y fechas.",
+      inputSchema: { type: "object", properties: { ...fechaProps, estado: { type: "string", enum: ["todos", "pendiente", "registrado", "descartado"], description: "Por defecto todos" }, texto: { type: "string", description: "Parte de la descripción (ej. PISTACCHIO)" } } },
+      run: async (a) => {
+        const { desde, hasta } = rango(a.desde || a.fecha ? a : { desde: addDays(hoySalta(), -60), hasta: hoySalta() });
+        const params = [desde, hasta];
+        let where = "fecha BETWEEN $1::date AND $2::date";
+        if (a.estado && a.estado !== "todos") { params.push(a.estado); where += " AND status = $" + params.length; }
+        if (a.texto) { params.push("%" + a.texto + "%"); where += " AND descripcion ILIKE $" + params.length; }
+        const { rows } = await pool.query(`SELECT fecha::text AS fecha, account AS cuenta, monto::float AS monto, descripcion, status AS estado, client_id AS cliente, payment_id AS pago FROM bank_movements WHERE ${where} ORDER BY fecha DESC LIMIT 400`, params);
+        return { desde, hasta, cantidad: rows.length, total: r2(rows.reduce((s2, r) => s2 + r.monto, 0)), movimientos: rows };
       }
     },
     {
