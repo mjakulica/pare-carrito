@@ -25,9 +25,22 @@ function origenPago(c) {
   return { medio: String(p.method || ""), cargado };
 }
 
+// Cuenta agrupada: un cliente "padre" que paga lo de otros (las estaciones paga Estacion Buenos Aires).
+// El grupo es el padre y los clientes que lo tienen como padre. Los pagos de cualquiera de ellos
+// cubren los remitos de todos, como si fuera una sola cuenta.
+function accountGroup(data, clientId) {
+  const clients = data.clients || [];
+  const c = clients.find((x) => x && x.id === clientId);
+  const root = c && c.parentClientId && clients.some((x) => x && x.id === c.parentClientId) ? c.parentClientId : clientId;
+  const ids = [root].concat(clients.filter((x) => x && x.parentClientId === root && x.id !== root).map((x) => x.id));
+  return { root, ids };
+}
+
 function computeRemitoStatus(data, clientId) {
-  const orders = (data.orders || []).filter((o) => o && o.clientId === clientId && !o.exampleOnly && !o.deletedAt && !["cancelado", "anulado"].includes(o.status) && Number(o.totalAmount || 0) > 0);
-  const saldos = (data.saldos || []).filter((e) => e && e.clientId === clientId);
+  const cuenta = accountGroup(data, clientId);
+  const enGrupo = new Set(cuenta.ids);
+  const orders = (data.orders || []).filter((o) => o && enGrupo.has(o.clientId) && !o.exampleOnly && !o.deletedAt && !["cancelado", "anulado"].includes(o.status) && Number(o.totalAmount || 0) > 0);
+  const saldos = (data.saldos || []).filter((e) => e && enGrupo.has(e.clientId));
   const payments = new Map((data.payments || []).filter((p) => p && p.id).map((p) => [p.id, p]));
   const orderById = new Map(orders.map((o) => [o.id, o]));
   // Deudas: remitos (por el monto de su fila de saldo si existe, si no el total del pedido) y
@@ -37,10 +50,10 @@ function computeRemitoStatus(data, clientId) {
   orders.forEach((o) => {
     const fila = filaPedido.get(o.id);
     const total = Math.round(Number(fila ? fila.amount : o.totalAmount) * 100) / 100;
-    if (total > 0) items.push({ id: o.id, tipo: "remito", date: String(o.date || (fila && fila.date) || ""), total, pagado: 0, como: [] });
+    if (total > 0) items.push({ id: o.id, clientId: o.clientId, tipo: "remito", date: String(o.date || (fila && fila.date) || ""), total, pagado: 0, como: [] });
   });
   saldos.filter((e) => Number(e.amount) > 0 && !(e.relatedEntityType === "order" && e.type === "pedido") && !e.annulledAt).forEach((e) => {
-    items.push({ id: e.id, tipo: "cargo", descripcion: e.description || e.type, date: String(e.date || ""), total: Math.round(Number(e.amount) * 100) / 100, pagado: 0, como: [] });
+    items.push({ id: e.id, clientId: e.clientId, tipo: "cargo", descripcion: e.description || e.type, date: String(e.date || ""), total: Math.round(Number(e.amount) * 100) / 100, pagado: 0, como: [] });
   });
   items.sort((a, b) => a.date.localeCompare(b.date) || String(a.id).localeCompare(String(b.id)));
   const pend = (it) => Math.max(0, Math.round((it.total - it.pagado) * 100) / 100);
@@ -53,8 +66,9 @@ function computeRemitoStatus(data, clientId) {
   creditos.forEach((c) => {
     let resto = c.monto;
     const ref = c.pay ? c.pay.id : c.e.id;
+    const deQuien = cuenta.ids.length > 1 ? { pagoDe: c.e.clientId } : {};
     const info = origenPago(c);
-    const aplicarC = (it, monto, extra) => aplicar(it, monto, { ref, date: c.date, total: c.monto, ...info, ...extra });
+    const aplicarC = (it, monto, extra) => aplicar(it, monto, { ref, date: c.date, total: c.monto, ...info, ...deQuien, ...extra });
     // Pago registrado con pedidos elegidos: primero a esos.
     const elegidos = c.pay && Array.isArray(c.pay.orderIds) ? c.pay.orderIds.map((id) => items.find((it) => it.id === id)).filter(Boolean) : [];
     elegidos.forEach((it) => {
@@ -119,7 +133,12 @@ function computeRemitoStatus(data, clientId) {
   });
   const deuda = items.reduce((t, it) => t + it.pendiente, 0);
   const saldo = saldos.filter((e) => !e.annulledAt).reduce((t, e) => t + Number(e.amount || 0), 0);
-  return { items, deuda: Math.round(deuda * 100) / 100, saldo: Math.round(saldo * 100) / 100, salteados: items.filter((it) => it.salteado).length };
+  const out = { items, deuda: Math.round(deuda * 100) / 100, saldo: Math.round(saldo * 100) / 100, salteados: items.filter((it) => it.salteado).length };
+  if (cuenta.ids.length > 1) {
+    const nombre = (id) => { const x = (data.clients || []).find((k) => k && k.id === id); return x ? x.name || id : id; };
+    out.grupo = { titular: cuenta.root, cuentas: cuenta.ids.map((id) => ({ id, name: nombre(id), saldo: Math.round(saldos.filter((e) => e.clientId === id && !e.annulledAt).reduce((t, e) => t + Number(e.amount || 0), 0) * 100) / 100, deuda: Math.round(items.filter((it) => it.clientId === id).reduce((t, it) => t + it.pendiente, 0) * 100) / 100 })) };
+  }
+  return out;
 }
 
-module.exports = { computeRemitoStatus };
+module.exports = { computeRemitoStatus, accountGroup };

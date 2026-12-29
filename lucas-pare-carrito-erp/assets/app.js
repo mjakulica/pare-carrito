@@ -9,7 +9,7 @@
   // Precios, ni por el motor automatico, ni por relaciones, importaciones o precio de mercado. El
   // servidor lo vuelve a controlar en cada cambio de precio.
   const MIN_MARGIN_PCT = 8;
-  const APP_VERSION = "v162";
+  const APP_VERSION = "v163";
   const WHATSAPP_LINK = "https://wa.me/5493874566725";
   const WHATSAPP_REGISTER_LINK = "https://api.whatsapp.com/send?phone=5493874566725&text=*Hola!*%20%F0%9F%91%8B%20Me%20interesa%20trabajar%20con%20ustedes%2C%20acabo%20de%20registrarme%20en%20su%20p%C3%A1gina.";
   const WHATSAPP_SVG = `<svg viewBox="0 0 32 32" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M16 .8C7.6.8.8 7.6.8 16c0 2.7.7 5.3 2 7.6L.8 31.2l7.8-2c2.2 1.2 4.7 1.9 7.4 1.9 8.4 0 15.2-6.8 15.2-15.1S24.4.8 16 .8zm0 27.5c-2.4 0-4.7-.6-6.7-1.8l-.5-.3-4.6 1.2 1.2-4.5-.3-.5c-1.3-2-2-4.4-2-6.9C3.1 8.9 8.9 3.1 16 3.1S28.9 8.9 28.9 16 23.1 28.3 16 28.3zm7.1-9.2c-.4-.2-2.3-1.1-2.7-1.3-.4-.1-.6-.2-.9.2-.3.4-1 1.3-1.2 1.5-.2.2-.4.3-.8.1-.4-.2-1.6-.6-3.1-1.9-1.1-1-1.9-2.3-2.1-2.6-.2-.4 0-.6.2-.8.2-.2.4-.4.6-.7.2-.2.3-.4.4-.7.1-.3.1-.5 0-.7-.1-.2-.9-2.1-1.2-2.9-.3-.8-.6-.7-.9-.7h-.8c-.3 0-.7.1-1 .5-.4.4-1.4 1.3-1.4 3.2s1.4 3.7 1.6 4c.2.3 2.8 4.3 6.8 6 .9.4 1.7.7 2.3.9 1 .3 1.8.3 2.5.2.8-.1 2.3-.9 2.7-1.9.3-.9.3-1.7.2-1.9-.1-.1-.3-.2-.7-.4z"/></svg>`;
@@ -15961,9 +15961,11 @@
     const rows = balances.map((item) => {
       const client = getClient(item.clientId);
       const parentOf = getChildClientIds(item.clientId);
-      const parentTag = parentOf.length ? `<br><span class="pill gray">Grupo: ${parentOf.length} cuenta(s)</span>` : "";
-      const childTag = client && client.parentClientId ? `<br><span class="muted">Hijo de ${escapeHtml(String(client.parentClientId))}</span>` : "";
-      const groupLine = parentOf.length ? `<br><span class="muted">Consolidado: ${formatMoney(getClientGroupBalance(item.clientId))}</span>` : "";
+      const parentTag = parentOf.length ? `<br><span class="pill gray">Paga también: ${escapeHtml(parentOf.map((id) => (getClient(id) || {}).name || id).join(", "))}</span>` : "";
+      const padre = client && client.parentClientId ? getClient(client.parentClientId) : null;
+      const childTag = padre ? `<br><span class="muted">Cuenta agrupada: la paga ${escapeHtml(padre.id + " - " + padre.name)}</span>` : "";
+      const groupLine = parentOf.length ? `<br><span class="muted">Saldo del grupo: ${formatMoney(getClientGroupBalance(item.clientId))}</span>`
+        : padre ? `<br><span class="muted">Saldo del grupo: ${formatMoney(getClientGroupBalance(padre.id))}</span>` : "";
       return `
         <tr>
           <td>${escapeHtml(client ? client.id : item.clientId)}</td>
@@ -22170,7 +22172,7 @@
         <div class="field"><label>Precio</label><select id="client-tier"><option value="general" ${client && client.priceTier === "general" ? "selected" : ""}>General</option><option value="preferencial" ${client && client.priceTier === "preferencial" ? "selected" : ""}>Preferencial</option><option value="con_factura" ${client && client.priceTier === "con_factura" ? "selected" : ""}>Con Factura</option><option value="al_costo" ${client && client.priceTier === "al_costo" ? "selected" : ""}>Al Costo</option></select></div>
         <div class="field"><label>Ajuste precio %</label><input id="client-adjustment" inputmode="decimal" value="${formatAmountInput(client ? client.priceAdjustmentPct || 0 : 0)}" /></div>
         <div class="field"><label>Envío ($)</label><input id="client-shipping" inputmode="decimal" value="${formatAmountInput(client ? client.shippingFee || 0 : 0)}" placeholder="0 = sin envío" /></div>
-        <div class="field span-2"><label>Cliente padre (consolida saldos)</label><select id="client-parent"><option value="">— Ninguno —</option>${activeClients().filter((cl) => !client || cl.id !== client.id).map((cl) => `<option value="${escapeAttr(cl.id)}" ${client && client.parentClientId === cl.id ? "selected" : ""}>${escapeHtml(cl.id)} - ${escapeHtml(cl.name)}</option>`).join("")}</select></div>
+        <div class="field span-2"><label>Cuenta agrupada: lo paga (cliente padre)</label><select id="client-parent"><option value="">— Ninguno —</option>${activeClients().filter((cl) => (!client || cl.id !== client.id) && !cl.parentClientId).map((cl) => `<option value="${escapeAttr(cl.id)}" ${client && client.parentClientId === cl.id ? "selected" : ""}>${escapeHtml(cl.id)} - ${escapeHtml(cl.name)}</option>`).join("")}</select><span class="muted" style="font-size:12px">Si otro cliente le paga la cuenta (ej. Estación Buenos Aires paga las otras estaciones), elegilo: sus pagos cubren los remitos de los dos y el saldo se ve sumado.</span></div>
         <div class="field"><label>Vehículo</label><select id="client-vehicle">${activeVehicles().map((vehicle) => `<option value="${vehicle.id}" ${client && client.vehicleId === vehicle.id ? "selected" : ""}>${escapeHtml(vehicle.name)}</option>`).join("")}</select></div>
         <label class="field" style="display:flex;align-items:center;gap:8px;grid-template-columns:auto 1fr">
           <input type="checkbox" id="client-needs-invoice" style="width:auto;min-height:auto" ${client && client.needsInvoice ? "checked" : ""} />
@@ -23185,13 +23187,16 @@
       const base = c.modo === "exacto" ? "pago justo" : c.modo === "suma" ? "pago de " + c.cuantos + " remitos juntos" : c.modo === "elegido" ? "pago de este remito" : "a cuenta";
       const dif = c.diferencia && Math.abs(c.diferencia) >= 0.5 ? " (" + (c.diferencia > 0 ? "+" : "") + formatMoney(c.diferencia) + ")" : "";
       const medio = c.medio ? ({ efectivo: "efectivo", transferencia: "transferencia", ajuste: "ajuste" }[c.medio] || c.medio) : "";
-      const extra = [c.total ? "pago total " + formatMoney(c.total) : "", medio, c.cargado ? "cargó: " + c.cargado : ""].filter(Boolean).join(" · ");
+      const extra = [c.total ? "pago total " + formatMoney(c.total) : "", medio, c.cargado ? "cargó: " + c.cargado : "", c.pagoDe && c.pagoDe !== it.clientId ? "lo pagó " + nombreCta(c.pagoDe) : ""].filter(Boolean).join(" · ");
       return escapeHtml(base + " " + c.ref + " del " + formatDate(c.date)) + dif + (extra ? `<br><span class="muted">${escapeHtml(extra)}</span>` : "");
     }).join("<br>");
+    const g = j.grupo && Array.isArray(j.grupo.cuentas) ? j.grupo : null;
+    const nombreCta = (id) => { const x = g && g.cuentas.find((k) => k.id === id); return x ? x.name : id; };
     const pill = (it) => it.estado === "pagado" ? `<span class="pill green">Pagado</span>` : it.estado === "parcial" ? `<span class="pill amber">Parcial: falta ${formatMoney(it.pendiente)}</span>` : `<span class="pill" style="background:#fde2e1;color:#b42318">Sin pagar</span>`;
     box.innerHTML = `<details ${j.salteados ? "open" : ""}><summary><strong>Remitos pagos y pendientes</strong> · ${abiertos.length} sin pagar o parciales (${formatMoney(j.deuda || 0)})${j.salteados ? ` · <span style="color:#b42318">&#9888;&#65039; ${j.salteados} salteado${j.salteados === 1 ? "" : "s"}</span>` : ""}</summary>
       <p class="muted" style="font-size:12px;margin:4px 0">Pago justo = mismo monto que el remito (hasta 1% de diferencia). Varios remitos juntos = el pago es la suma. A cuenta = se descuenta del más viejo al más nuevo. <strong>Salteado</strong> = quedó sin pagar pero se pagaron remitos posteriores.</p>
-      <div class="table-wrap"><table><thead><tr><th>Fecha</th><th>Remito</th><th class="num">Total</th><th>Estado</th><th>Cómo se pagó</th></tr></thead><tbody>${mostrar.map((it) => `<tr ${it.salteado ? 'style="background:#fff1f0"' : ""}><td>${escapeHtml(formatDate(it.date))}</td><td>${escapeHtml(it.tipo === "cargo" ? (it.descripcion || "Cargo") : it.id)}${it.salteado ? ` <strong style="color:#b42318">&#9888;&#65039; salteado</strong>` : ""}</td><td class="num">${formatMoney(it.total)}</td><td>${pill(it)}</td><td style="font-size:12px">${como(it) || "-"}</td></tr>`).join("") || `<tr><td colspan="5" class="muted">Sin remitos.</td></tr>`}</tbody></table></div>
+      ${g ? `<div class="alert" style="margin:6px 0"><strong>Cuenta agrupada</strong> (la paga ${escapeHtml(nombreCta(g.titular))}): los pagos de cualquiera cubren los remitos de todas. Saldo del grupo: <strong>${formatMoney(j.saldo || 0)}</strong><br>${g.cuentas.map((k) => `${escapeHtml(k.name)}: saldo ${formatMoney(k.saldo)} · remitos sin pagar ${formatMoney(k.deuda)}`).join("<br>")}</div>` : ""}
+      <div class="table-wrap"><table><thead><tr><th>Fecha</th>${g ? "<th>Cuenta</th>" : ""}<th>Remito</th><th class="num">Total</th><th>Estado</th><th>Cómo se pagó</th></tr></thead><tbody>${mostrar.map((it) => `<tr ${it.salteado ? 'style="background:#fff1f0"' : ""}><td>${escapeHtml(formatDate(it.date))}</td>${g ? `<td>${escapeHtml(nombreCta(it.clientId))}</td>` : ""}<td>${escapeHtml(it.tipo === "cargo" ? (it.descripcion || "Cargo") : it.id)}${it.salteado ? ` <strong style="color:#b42318">&#9888;&#65039; salteado</strong>` : ""}</td><td class="num">${formatMoney(it.total)}</td><td>${pill(it)}</td><td style="font-size:12px">${como(it) || "-"}</td></tr>`).join("") || `<tr><td colspan="${g ? 6 : 5}" class="muted">Sin remitos.</td></tr>`}</tbody></table></div>
       ${items.length > 40 ? `<p class="muted" style="font-size:12px">Se muestran los últimos 40.</p>` : ""}</details>`;
   }
 

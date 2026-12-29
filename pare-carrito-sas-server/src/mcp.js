@@ -270,6 +270,7 @@ ${Object.entries(params).map(([k, v]) => `<input type="hidden" name="${esc(k)}" 
 }
 
 function buildTools({ pool, loadStateData, computeRemitoStatus }) {
+  const { accountGroup } = require("./remitoStatus");
   const estado = async () => { const s = await loadStateData(); if (!s) throw new Error("Sin datos."); return s.data; };
   const saldoDe = (d, id) => r2((d.saldos || []).filter((e) => e.clientId === id && !e.annulledAt).reduce((t, e) => t + Number(e.amount || 0), 0));
   const clienteNombre = (d, id) => { const c = (d.clients || []).find((x) => x && x.id === id); return c ? c.id + " - " + c.name : id; };
@@ -335,23 +336,38 @@ function buildTools({ pool, loadStateData, computeRemitoStatus }) {
         const d = await estado();
         const c = buscarCliente(d, a.cliente);
         const st = computeRemitoStatus(d, c.id);
-        const movs = (d.saldos || []).filter((e) => e.clientId === c.id && !e.annulledAt).sort((x, y) => String(x.date).localeCompare(String(y.date))).slice(-Math.min(100, Number(a.movimientos) || 15));
+        const ids = st.grupo ? st.grupo.cuentas.map((x) => x.id) : [c.id];
+        const movs = (d.saldos || []).filter((e) => ids.includes(e.clientId) && !e.annulledAt).sort((x, y) => String(x.date).localeCompare(String(y.date))).slice(-Math.min(100, Number(a.movimientos) || 15));
         return {
-          cliente: c.id + " - " + c.name, saldo: saldoDe(d, c.id), deudaPorRemitos: st.deuda, remitosSalteados: st.salteados,
-          remitosPendientes: st.items.filter((it) => it.estado !== "pagado").map((it) => ({ remito: it.tipo === "cargo" ? it.descripcion : it.id, fecha: it.date, total: it.total, falta: it.pendiente, estado: it.estado, salteado: it.salteado })),
-          ultimosMovimientos: movs.map((e) => ({ fecha: e.date, tipo: e.type, descripcion: e.description, monto: r2(e.amount) }))
+          cliente: c.id + " - " + c.name, saldo: saldoDe(d, c.id),
+          cuentaAgrupada: st.grupo ? { titular: clienteNombre(d, st.grupo.titular), saldoDelGrupo: r2(st.saldo), cuentas: st.grupo.cuentas.map((x) => ({ cliente: x.id + " - " + x.name, saldo: x.saldo, deudaPorRemitos: x.deuda })) } : undefined,
+          deudaPorRemitos: st.deuda, remitosSalteados: st.salteados,
+          remitosPendientes: st.items.filter((it) => it.estado !== "pagado").map((it) => ({ remito: it.tipo === "cargo" ? it.descripcion : it.id, cliente: st.grupo ? it.clientId : undefined, fecha: it.date, total: it.total, falta: it.pendiente, estado: it.estado, salteado: it.salteado })),
+          ultimosMovimientos: movs.map((e) => ({ fecha: e.date, cliente: st.grupo ? e.clientId : undefined, tipo: e.type, descripcion: e.description, monto: r2(e.amount) }))
         };
       }
     },
     {
       name: "clientes_con_deuda", title: "Clientes con deuda",
-      description: "Lista de clientes ordenados por lo que deben (saldo positivo), con la cantidad de remitos sin pagar y salteados.",
+      description: "Lista de clientes ordenados por lo que deben (saldo positivo), con la cantidad de remitos sin pagar y salteados. Las cuentas agrupadas (un cliente que paga lo de otros) salen sumadas en una fila.",
       inputSchema: { type: "object", properties: { minimo: { type: "number", description: "Deuda mínima a mostrar (por defecto 1)" }, limite: { type: "number", description: "Máximo de clientes (por defecto 30)" } } },
       run: async (a) => {
         const d = await estado();
         const min = Number(a.minimo) || 1;
-        return (d.clients || []).filter((c) => c && c.id).map((c) => ({ c, saldo: saldoDe(d, c.id) })).filter((x) => x.saldo >= min).sort((x, y) => y.saldo - x.saldo).slice(0, Math.min(200, Number(a.limite) || 30))
-          .map(({ c, saldo }) => { const st = computeRemitoStatus(d, c.id); return { cliente: c.id + " - " + c.name, saldo, remitosSinPagar: st.items.filter((it) => it.estado !== "pagado").length, salteados: st.salteados }; });
+        // Las cuentas agrupadas (un cliente que paga lo de otros) salen como una sola fila.
+        const vistos = new Set();
+        const filas = [];
+        (d.clients || []).filter((c) => c && c.id).forEach((c) => {
+          const g = accountGroup(d, c.id);
+          if (vistos.has(g.root)) return;
+          vistos.add(g.root);
+          const saldo = r2(g.ids.reduce((t, id) => t + saldoDe(d, id), 0));
+          if (saldo >= min) filas.push({ g, saldo });
+        });
+        return filas.sort((x, y) => y.saldo - x.saldo).slice(0, Math.min(200, Number(a.limite) || 30)).map(({ g, saldo }) => {
+          const st = computeRemitoStatus(d, g.root);
+          return { cliente: clienteNombre(d, g.root) + (g.ids.length > 1 ? " (cuenta agrupada: " + g.ids.slice(1).map((id) => clienteNombre(d, id)).join(", ") + ")" : ""), saldo, remitosSinPagar: st.items.filter((it) => it.estado !== "pagado").length, salteados: st.salteados };
+        });
       }
     },
     {
@@ -468,13 +484,13 @@ function buildTools({ pool, loadStateData, computeRemitoStatus }) {
     },
     {
       name: "deuda_del_periodo", title: "Deuda generada en un período",
-      description: "Por cliente: cuánto se le vendió y cuánto pagó en un rango (por fecha del pedido y del pago), y la diferencia (deuda que se sumó en ese período).",
+      description: "Por cliente (las cuentas agrupadas juntas): cuánto se le vendió y cuánto pagó en un rango (por fecha del pedido y del pago), y la diferencia (deuda que se sumó en ese período).",
       inputSchema: { type: "object", properties: { ...fechaProps } },
       run: async (a) => {
         const d = await estado();
         const { desde, hasta } = rango(a);
         const fila = {};
-        const f = (id) => fila[id] || (fila[id] = { cliente: clienteNombre(d, id), vendido: 0, pagado: 0 });
+        const f = (id0) => { const g = accountGroup(d, id0); const id = g.root; return fila[id] || (fila[id] = { cliente: clienteNombre(d, id) + (g.ids.length > 1 ? " (cuenta agrupada: " + g.ids.slice(1).map((x) => clienteNombre(d, x)).join(", ") + ")" : ""), vendido: 0, pagado: 0 }); };
         (d.orders || []).filter((o) => activos(o) && o.date >= desde && o.date <= hasta).forEach((o) => { f(o.clientId).vendido += Number(o.totalAmount || 0); });
         (d.payments || []).filter((p) => p && p.status !== "anulado" && String(p.date || "") >= desde && String(p.date || "") <= hasta).forEach((p) => { f(p.clientId).pagado += Number(p.amount || 0); });
         const lista = Object.values(fila).map((x) => ({ ...x, vendido: r2(x.vendido), pagado: r2(x.pagado), diferencia: r2(x.vendido - x.pagado) })).sort((x, y) => y.diferencia - x.diferencia);

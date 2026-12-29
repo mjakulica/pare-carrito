@@ -4846,7 +4846,7 @@ app.get("/whatsapp/archive/messages", authenticate, requireRole("manager", "admi
 });
 
 // ---------- Remitos pagos / parciales / pendientes por cliente ----------
-const { computeRemitoStatus } = require("./remitoStatus");
+const { computeRemitoStatus, accountGroup } = require("./remitoStatus");
 app.get("/clients/:id/remitos", authenticate, requireRole("manager", "admin", "employee", "contador"), async (req, res) => {
   const stored = await loadStateData();
   if (!stored) return res.status(404).json({ error: "Sin datos." });
@@ -4857,12 +4857,15 @@ app.get("/clients/remitos-resumen", authenticate, requireRole("manager", "admin"
   const stored = await loadStateData();
   if (!stored) return res.status(404).json({ error: "Sin datos." });
   const out = {};
+  const porGrupo = new Map(); // cuentas agrupadas: se calcula una vez por grupo
   (stored.data.clients || []).filter((c) => c && c.id && c.isActive !== false).forEach((c) => {
-    const r = computeRemitoStatus(stored.data, c.id);
-    if (r.salteados || r.items.some((it) => it.estado !== "pagado")) {
-      const pend = r.items.filter((it) => it.estado !== "pagado");
-      out[c.id] = { salteados: r.salteados, pendientes: pend.length, masViejo: pend.length ? pend[0].date : "" };
-    }
+    const root = accountGroup(stored.data, c.id).root;
+    if (!porGrupo.has(root)) porGrupo.set(root, computeRemitoStatus(stored.data, c.id));
+    const r = porGrupo.get(root);
+    const mios = r.grupo ? r.items.filter((it) => it.clientId === c.id) : r.items;
+    const pend = mios.filter((it) => it.estado !== "pagado");
+    const salteados = mios.filter((it) => it.salteado).length;
+    if (salteados || pend.length) out[c.id] = { salteados, pendientes: pend.length, masViejo: pend.length ? pend[0].date : "", grupo: r.grupo ? root : undefined, deudaGrupo: r.grupo ? r.deuda : undefined };
   });
   res.json({ ok: true, clientes: out });
 });
@@ -5754,6 +5757,31 @@ async function bootstrap() {
   }
 }
 
+// Una sola vez: las estaciones (Belgrano, Belgrano 2, Terminal) y Belgrano Panaderia las paga
+// Estacion Buenos Aires. Se agrupan con ella (cliente padre) para que sus pagos cubran los remitos
+// de todas. Solo si el nombre coincide y no tienen ya otro padre.
+async function agruparEstacionesUnaVez() {
+  const out = await withStateExt((data) => {
+    data.appSettings = data.appSettings || {};
+    const hechas = data.appSettings.serverMigrations = data.appSettings.serverMigrations || {};
+    if (hechas.grupoEstaciones) return { error: "ya", status: 200 };
+    const clients = data.clients || [];
+    const titular = clients.find((c) => c && c.id === "002" && /estaci[oó]n\s+buenos\s+aires/i.test(c.name || ""));
+    if (!titular) return { error: "sin titular", status: 200 };
+    const esperado = { "012": /belgrano\s*2/i, "018": /terminal/i, "021": /estaci[oó]n\s+belgrano/i, "022": /belgrano\s+panader/i };
+    const stamp = new Date().toISOString();
+    const hechos = [];
+    Object.entries(esperado).forEach(([id, re]) => {
+      const c = clients.find((x) => x && x.id === id);
+      if (c && re.test(c.name || "") && !c.parentClientId) { c.parentClientId = "002"; c.updatedAt = stamp; hechos.push(id); }
+    });
+    hechas.grupoEstaciones = stamp;
+    data.appSettings.updatedAt = stamp;
+    return { ok: true, hechos };
+  });
+  if (out && out.ok) console.log("Cuenta agrupada de Estacion Buenos Aires: " + (out.hechos.join(", ") || "ninguna cuenta para agrupar") + ".");
+}
+
 if (require.main === module) {
   bootstrap()
     .then(() => {
@@ -5762,7 +5790,7 @@ if (require.main === module) {
       initControlEmailScheduler();
       initLinkedWatch();
       initHolidayAuto();
-      migratePasswordsOutOfState().finally(() => repairAccountingOnStartup()).finally(() => rebuildMirrorOnStartup());
+      migratePasswordsOutOfState().finally(() => repairAccountingOnStartup()).finally(() => rebuildMirrorOnStartup()).finally(() => agruparEstacionesUnaVez().catch((e) => console.warn("Agrupar estaciones:", e.message)));
       return app.listen(PORT, () => console.log("Pare Carrito SAS API escuchando en puerto " + PORT));
     })
     .catch((error) => {
