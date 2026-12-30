@@ -5782,6 +5782,36 @@ async function agruparEstacionesUnaVez() {
   if (out && out.ok) console.log("Cuenta agrupada de Estacion Buenos Aires: " + (out.hechos.join(", ") || "ninguna cuenta para agrupar") + ".");
 }
 
+// Una sola vez: los remitos de diciembre cargados a Moira Parrilla (050) eran de Nuevo Cerdo (077).
+// Se pasan el pedido, su remito y sus movimientos de cuenta (y de caja si los hay) al otro cliente.
+const MOVER_PEDIDOS = { clave: "moira-a-nuevo-cerdo-2026-12", de: "050", a: "077", pedidos: ["ORD-2026.12.18-010-0TQ", "ORD-2026.12.21-022-E7K"] };
+async function moverPedidosUnaVez() {
+  const m = MOVER_PEDIDOS;
+  const out = await withStateExt((data) => {
+    data.appSettings = data.appSettings || {};
+    const hechas = data.appSettings.serverMigrations = data.appSettings.serverMigrations || {};
+    if (hechas[m.clave]) return { error: "ya", status: 200 };
+    const destino = (data.clients || []).find((c) => c && c.id === m.a);
+    if (!destino) return { error: "sin cliente destino", status: 200 };
+    const stamp = new Date().toISOString();
+    const movidos = [];
+    m.pedidos.forEach((id) => {
+      const o = (data.orders || []).find((x) => x && x.id === id && x.clientId === m.de);
+      if (!o) return;
+      o.clientId = m.a; o.updatedAt = stamp;
+      if (o.clientName !== undefined) o.clientName = destino.name;
+      (data.remitos || []).filter((r) => r && r.orderId === id).forEach((r) => { r.clientId = m.a; r.clientName = destino.name; r.clientAddress = destino.address || ""; r.updatedAt = stamp; });
+      (data.saldos || []).filter((e) => e && e.clientId === m.de && String(e.relatedEntityId) === id && /^order/.test(String(e.relatedEntityType || ""))).forEach((e) => { e.clientId = m.a; e.updatedAt = stamp; });
+      (data.caja || []).filter((e) => e && String(e.relatedEntityId) === id && e.clientId === m.de).forEach((e) => { e.clientId = m.a; e.updatedAt = stamp; });
+      movidos.push(id);
+    });
+    hechas[m.clave] = stamp;
+    data.appSettings.updatedAt = stamp;
+    return { ok: true, movidos };
+  });
+  if (out && out.ok) console.log("Pedidos pasados de " + m.de + " a " + m.a + ": " + (out.movidos.join(", ") || "ninguno") + ".");
+}
+
 if (require.main === module) {
   bootstrap()
     .then(() => {
@@ -5790,7 +5820,7 @@ if (require.main === module) {
       initControlEmailScheduler();
       initLinkedWatch();
       initHolidayAuto();
-      migratePasswordsOutOfState().finally(() => repairAccountingOnStartup()).finally(() => rebuildMirrorOnStartup()).finally(() => agruparEstacionesUnaVez().catch((e) => console.warn("Agrupar estaciones:", e.message)));
+      migratePasswordsOutOfState().finally(() => repairAccountingOnStartup()).finally(() => rebuildMirrorOnStartup()).finally(() => agruparEstacionesUnaVez().catch((e) => console.warn("Agrupar estaciones:", e.message))).finally(() => moverPedidosUnaVez().catch((e) => console.warn("Mover pedidos:", e.message)));
       return app.listen(PORT, () => console.log("Pare Carrito SAS API escuchando en puerto " + PORT));
     })
     .catch((error) => {
